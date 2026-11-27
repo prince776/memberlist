@@ -12,7 +12,7 @@ if [ -z "$DSTMIGRATE" ]; then
 fi
 BASE=5cd2c4b
 mkdir -p .dstmigrate/aside
-for f in dst_*.go dst*_test.go; do [ -f "$f" ] && mv "$f" .dstmigrate/aside/; done
+for f in dst_*.go dst*_test.go dstbugs*.go dsthooks.go; do [ -f "$f" ] && mv "$f" .dstmigrate/aside/; done
 git checkout -q $BASE -- $(git ls-tree -r --name-only $BASE | grep '\.go$')
 GOTOOLCHAIN=go1.25.0 "$DSTMIGRATE" -tests -test-world 'theRealWorld()' -real-fs '*_test.go' \
   -world 'Memberlist=$.world(),NetTransport=$.world(),MockNetwork=$.w,MockTransport=$.net.w,suspicion=$.w' . 2>&1 | grep -v '^rewrote' || true

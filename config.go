@@ -273,6 +273,10 @@ type Config struct {
 	// go-msgpack v1.1.5 by default). Decoding is not affected, as all
 	// go-msgpack v2.1.0+ decoders know how to decode both formats.
 	MsgpackUseNewTimeFormat bool
+
+	// dstHooks are the deterministic simulation tests' hooks (dsthooks.go);
+	// nil in production.
+	dstHooks *dstHooks
 }
 
 // ParseCIDRs return a possible empty list of all Network that have been parsed

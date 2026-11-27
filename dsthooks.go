@@ -1,0 +1,25 @@
+package memberlist
+
+// dstHooks are the deterministic simulation tests' window into memberlist
+// (DST.md): set through Config.dstHooks (unexported, so not part of the
+// API), nil in production, where each hook costs one nil check.
+type dstHooks struct {
+	// changed runs after a node's entry in the node map changed, or was
+	// reaped, and after its events, with the node lock held.
+	changed func(m *Memberlist, name string)
+	// refuted runs when the local node refutes an accusation at accused
+	// with incarnation inc, with the node lock held.
+	refuted func(m *Memberlist, accused, inc uint32)
+}
+
+func (m *Memberlist) dstChanged(name string) {
+	if h := m.config.dstHooks; h != nil && h.changed != nil {
+		h.changed(m, name)
+	}
+}
+
+func (m *Memberlist) dstRefuted(accused, inc uint32) {
+	if h := m.config.dstHooks; h != nil && h.refuted != nil {
+		h.refuted(m, accused, inc)
+	}
+}

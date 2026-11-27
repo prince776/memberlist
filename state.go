@@ -641,6 +641,7 @@ func (m *Memberlist) resetNodes() {
 	// Deregister the dead nodes
 	for i := deadIdx; i < len(m.nodes); i++ {
 		delete(m.nodeMap, m.nodes[i].Name)
+		m.dstChanged(m.nodes[i].Name)
 		m.nodes[i] = nil
 	}
 
@@ -1011,7 +1012,11 @@ func (m *Memberlist) refute(me *nodeState, accusedInc uint32) {
 	if accusedInc >= inc {
 		inc = m.skipIncarnation(accusedInc - inc + 1)
 	}
+	if bug("refute-no-bump") {
+		inc = accusedInc
+	}
 	me.Incarnation = inc
+	m.dstRefuted(accusedInc, inc)
 
 	// Decrease our health because we are being asked to refute a problem.
 	m.awareness.ApplyDelta(1)
@@ -1036,6 +1041,7 @@ func (m *Memberlist) refute(me *nodeState, accusedInc uint32) {
 func (m *Memberlist) aliveNode(a *alive, notify dst.Chan[struct{}], bootstrap bool) {
 	m.nodeLock.Lock()
 	defer m.nodeLock.Unlock()
+	defer m.dstChanged(a.Node)
 	state, ok := m.nodeMap[a.Node]
 
 	// It is possible that during a Leave(), there is already an aliveMsg
@@ -1166,7 +1172,7 @@ func (m *Memberlist) aliveNode(a *alive, notify dst.Chan[struct{}], bootstrap bo
 
 	// Bail if the incarnation number is older, and this is not about us
 	isLocalNode := state.Name == m.config.Name
-	if a.Incarnation <= state.Incarnation && !isLocalNode && !updatesNode {
+	if (a.Incarnation < state.Incarnation || a.Incarnation == state.Incarnation && !bug("alive-equal-inc")) && !isLocalNode && !updatesNode {
 		return
 	}
 
@@ -1237,7 +1243,7 @@ func (m *Memberlist) aliveNode(a *alive, notify dst.Chan[struct{}], bootstrap bo
 
 	// Notify the delegate of any relevant updates
 	if m.config.Events != nil {
-		if oldState == StateDead || oldState == StateLeft {
+		if oldState == StateDead || oldState == StateLeft || bug("join-on-suspect") && oldState == StateSuspect {
 			// if Dead/Left -> Alive, notify of join
 			m.config.Events.NotifyJoin(&state.Node)
 
@@ -1253,6 +1259,7 @@ func (m *Memberlist) aliveNode(a *alive, notify dst.Chan[struct{}], bootstrap bo
 func (m *Memberlist) suspectNode(s *suspect) {
 	m.nodeLock.Lock()
 	defer m.nodeLock.Unlock()
+	defer m.dstChanged(s.Node)
 	state, ok := m.nodeMap[s.Node]
 
 	// If we've never heard about this node before, ignore it
@@ -1282,7 +1289,7 @@ func (m *Memberlist) suspectNode(s *suspect) {
 	}
 
 	// If this is us we need to refute, otherwise re-broadcast
-	if state.Name == m.config.Name {
+	if state.Name == m.config.Name && !bug("suspect-self") {
 		m.refute(state, s.Incarnation)
 		m.logger.Printf("[WARN] memberlist: Refuting a suspect message (from: %s)", s.From)
 		return // Do not mark ourself suspect
@@ -1346,6 +1353,7 @@ func (m *Memberlist) suspectNode(s *suspect) {
 func (m *Memberlist) deadNode(d *dead) {
 	m.nodeLock.Lock()
 	defer m.nodeLock.Unlock()
+	defer m.dstChanged(d.Node)
 	state, ok := m.nodeMap[d.Node]
 
 	// If we've never heard about this node before, ignore it
@@ -1406,8 +1414,14 @@ func (m *Memberlist) deadNode(d *dead) {
 // state transfer
 func (m *Memberlist) mergeState(remote []pushNodeState) {
 	for _, r := range remote {
+		if bug("dead-as-left") && r.State == StateDead {
+			r.State = StateLeft
+		}
 		switch r.State {
 		case StateAlive:
+			if _, known := m.nodeMap[r.Name]; bug("pushpull-skips-new") && !known {
+				continue
+			}
 			a := alive{
 				Incarnation: r.Incarnation,
 				Node:        r.Name,

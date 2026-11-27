@@ -366,3 +366,79 @@ for f in ['integ_test.go', 'state_test.go']:
     if t == s:
         sys.exit(f"manual.py: {f}: no ChannelEventDelegate sites")
     open(f, 'w').write(t)
+
+# ---- planted bugs for the checks (DST.md 6): bug(name) is false unless
+# built with -tags dstbugs and named in $DSTBUG (dstbugs.go, dstbugs_on.go).
+edit('state.go',
+    # C1: an alive at the same incarnation overrides suspect or dead.
+    ('if a.Incarnation <= state.Incarnation && !isLocalNode && !updatesNode {',
+     'if (a.Incarnation < state.Incarnation || a.Incarnation == state.Incarnation && !bug("alive-equal-inc")) && !isLocalNode && !updatesNode {'),
+    # C2: a suspicion of the local node marks it suspect instead of refuting.
+    ('''	if state.Name == m.config.Name {
+		m.refute(state, s.Incarnation)''', '''	if state.Name == m.config.Name && !bug("suspect-self") {
+		m.refute(state, s.Incarnation)'''),
+    # C3: the refutation reuses the accused incarnation (which others
+    # ignore); the hook reports every refutation.
+    ('''	me.Incarnation = inc
+
+	// Decrease our health because we are being asked to refute a problem.''', '''	if bug("refute-no-bump") {
+		inc = accusedInc
+	}
+	me.Incarnation = inc
+	m.dstRefuted(accusedInc, inc)
+
+	// Decrease our health because we are being asked to refute a problem.'''),
+    # C5: push-pull merges skip nodes the receiver doesn't know yet, so a
+    # joining node never learns the cluster.
+    ('''		case StateAlive:
+			a := alive{
+				Incarnation: r.Incarnation,''', '''		case StateAlive:
+			if _, known := m.nodeMap[r.Name]; bug("pushpull-skips-new") && !known {
+				continue
+			}
+			a := alive{
+				Incarnation: r.Incarnation,'''),
+    # C9: NotifyJoin also fires when a suspect node is alive again.
+    ('''		if oldState == StateDead || oldState == StateLeft {''', '''		if oldState == StateDead || oldState == StateLeft || bug("join-on-suspect") && oldState == StateSuspect {'''),
+    # C4: a remote Dead is merged as Left.
+    ('''	for _, r := range remote {
+		switch r.State {''', '''	for _, r := range remote {
+		if bug("dead-as-left") && r.State == StateDead {
+			r.State = StateLeft
+		}
+		switch r.State {'''),
+)
+
+# ---- DST hooks (dsthooks.go): the simulation tests see each change to a
+# node's entry, once, after it (and its events), still under the lock.
+edit('config.go', ('''	MsgpackUseNewTimeFormat bool
+}''', '''	MsgpackUseNewTimeFormat bool
+
+	// dstHooks are the deterministic simulation tests' hooks (dsthooks.go);
+	// nil in production.
+	dstHooks *dstHooks
+}'''))
+edit('state.go',
+    ('''func (m *Memberlist) aliveNode(a *alive, notify dst.Chan[struct{}], bootstrap bool) {
+	m.nodeLock.Lock()
+	defer m.nodeLock.Unlock()''', '''func (m *Memberlist) aliveNode(a *alive, notify dst.Chan[struct{}], bootstrap bool) {
+	m.nodeLock.Lock()
+	defer m.nodeLock.Unlock()
+	defer m.dstChanged(a.Node)'''),
+    ('''func (m *Memberlist) suspectNode(s *suspect) {
+	m.nodeLock.Lock()
+	defer m.nodeLock.Unlock()''', '''func (m *Memberlist) suspectNode(s *suspect) {
+	m.nodeLock.Lock()
+	defer m.nodeLock.Unlock()
+	defer m.dstChanged(s.Node)'''),
+    ('''func (m *Memberlist) deadNode(d *dead) {
+	m.nodeLock.Lock()
+	defer m.nodeLock.Unlock()''', '''func (m *Memberlist) deadNode(d *dead) {
+	m.nodeLock.Lock()
+	defer m.nodeLock.Unlock()
+	defer m.dstChanged(d.Node)'''),
+    ('''		delete(m.nodeMap, m.nodes[i].Name)
+		m.nodes[i] = nil''', '''		delete(m.nodeMap, m.nodes[i].Name)
+		m.dstChanged(m.nodes[i].Name)
+		m.nodes[i] = nil'''),
+)

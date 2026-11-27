@@ -15,7 +15,7 @@ decisions in section 10. **Phase 1, the migration, is done** (section 3,
 the base and the migrated tree, 143 pass and 2 skip each. go-dst-kit's L1
 to L4 are built and merged. **Phase 2, faults and checks, is built**
 (section 6, "As built"): C1 to C5 and C7 to C15, each caught by its own
-planted bug; C6 (completeness under permanent loss) is still to come. One
+planted bug, C6 included. One
 upstream bug is confirmed so far (S4, section 7). The phase-4 baseline has
 not started.
 
@@ -295,6 +295,7 @@ sweeps 5x faster.
 | C3 | as designed | `refute-no-bump` | 4 of 4 |
 | C4 | as designed (`leftAt`, lowest incarnation a process of X left at) | `dead-as-left` | 1 of 4 |
 | C5 | timed from the start of recovery, bound B logged against the measured time; weakened under persistent gray (below) | `pushpull-skips-new` (the designed `refute-no-broadcast`, and a stuck-dead node, both healed by memberlist itself: a peer reaps the node after GossipToTheDeadTime and re-adds it as new. That is why C3 is a hook check of its own.) | 4 of 8 |
+| C6 | in TestDSTLoss (losses only): each machine lost for good is held dead or forgotten by every process running when it went, within D = 2·n·ProbeInterval·AwarenessMax + the maximum suspicion timeout + 1s; polled, the detection time logged against D | `confirm-stops-timer` (a confirmation stops the suspicion timer for good) | 1 of 6 |
 | C7 | at the timer: elapsed ≥ max(min, max − (max−min)·log(c+1)/log(k+1)), less 1ms rounding and 0.2% clock rate | `suspicion-early` (the timer's first timeout halved) | 3 of 4 |
 | C8 | strict accuracy inside the envelope (below), checked at the end against the timeline | `false-deaths` (5% of acked probes suspect anyway, and a late timer kills a refuted node) | 1 of 9 |
 | C9 | as designed | `join-on-suspect` | 3 of 4 |
@@ -385,6 +386,9 @@ they are.
 | H5 | C8 on Smoke seed 12, no faults | a process that had left and shut down kept its suspicion timer (N1) | declarations by shut-down processes ignored, counted |
 | H6 | C8 after a refutation never arrived | the envelope's model missed the retransmit limit and the epidemic residue | the model above |
 | H7 | C11 on Gray seed 20 | every push-pull of one node timed out on slow links | C11 conditioned on push-pull-capable links |
+| H9 | first full tier: C8 on Partitions/AgentOff seed 18 | a suspicion started at a third node cut off from the accused, then spread | any cut touching the accused or the suspecter excuses |
+| H10 | first full tier: Loss seed 2, "workload too slow" | C6 slept until D, which at WAN full scale outlasts the recovery phase | C6 polls |
+| H11 | first full tier: Gray/Everything seed 19 | 10M-step limit at t=15m | full tier gets 100M steps |
 | H8 | a node's workload never ran | the actions loop started before the fault phase and exited | wait for the fault phase |
 
 ## 7. Bugs suspected from reading the code (before any sweep)
@@ -484,6 +488,18 @@ disk or fault-point work.
   `fix("...")` switch on, in the `dstbugs` build so the default build stays
   green.
 - Sweeps longer than about 5 minutes are announced to the coordinator first.
+
+**Agent off (D4).** TestDSTAgentOff runs crashes, partitions and pauses
+with no reconnect, keeping retry-join at boot. C5 stays strict whenever
+no cut or pause outlasted min suspicion + GossipToTheDeadTime/2. Longer
+isolations are S5, counted: 1 of 20 quick seeds.
+
+**Full tier** (`DST_FULL=1 go test -run TestDSTFull`, about 20 minutes):
+every base (local, LAN, WAN), scale up to 1, the 9 fault classes (Smoke,
+Crashes, Partitions, Network, Pauses, Gray, Loss, AgentOff, Everything), a
+60s fault phase and 15 minutes of recovery. The first run (2026-11-28,
+20 seeds per class) found three harness issues (H9–H11) and no memberlist
+failure. Every seed passes after the fixes.
 
 As built: the quick tier is `go test -run '^TestDST(Smoke|Crashes|Partitions|Network|Pauses|Gray|Everything)$' .`
 (Local base, s ≤ 1/5, 20 seeds each, 1 to 2 minutes at GOMAXPROCS=4), and

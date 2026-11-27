@@ -34,7 +34,9 @@ package memberlist
 // Per declaration, the timeline excuses it: the accused or the suspecter
 // down or paused, or any link to or from either cut, within the window before
 // it (the maximum suspicion timeout plus the awareness-scaled probe
-// interval), or the accused's process younger than the window, or gone.
+// interval plus a push-pull interval: stale Dead state from push-pull is
+// merged as a suspicion), or the accused's process younger than the
+// window, or gone.
 //
 // Declarations outside the envelope are counted, not failed. Each sweep
 // reports the share of seeds inside it (D5: at least ~30%).
@@ -57,6 +59,7 @@ type declaration struct {
 	accusedShut        bool
 	accusedStarted     time.Time
 	window             time.Duration
+	pushPull           time.Duration // the part of window that covers stale state from push-pull
 }
 
 // floor is Lifeguard's timeout after c of k confirmations (C7).
@@ -95,7 +98,11 @@ func (c *cluster) onDeclared(a *agent, name string, inc uint32, conf, k int, ela
 	c.declared = append(c.declared, declaration{
 		at: c.h.World().Now(), suspecter: a.nd.name, accused: name,
 		accusedBoot: nd.boot, accusedShut: nd.shut || nd.ml == nil || nd.ml.hasLeft(), accusedStarted: nd.started,
-		window: max + conf0.ProbeInterval*time.Duration(1+conf0.AwarenessMaxMultiplier),
+		// A suspicion can come from stale state: memberlist merges a remote
+		// Dead from push-pull as a suspicion, so a partition's declarations
+		// travel on for a push-pull interval after it heals.
+		window:   max + conf0.ProbeInterval*time.Duration(1+conf0.AwarenessMaxMultiplier) + pushPullScale(conf0.PushPullInterval, len(c.nodes)),
+		pushPull: pushPullScale(conf0.PushPullInterval, len(c.nodes)),
 	})
 }
 
@@ -300,6 +307,11 @@ func (c *cluster) checkAccuracy(*dst.World) error {
 	for _, d := range c.declared {
 		if why := c.excused(d); why != "" {
 			c.h.Sometimes("a declaration excused: " + why)
+			short := d
+			short.window -= d.pushPull
+			if c.excused(short) == "" {
+				c.h.Sometimes("C8 relaxed: excused only by the push-pull interval")
+			}
 			continue
 		}
 		return fmt.Errorf("C8: %s declared %s dead at %v, healthy and reachable for the %v before, inside the accuracy envelope", d.suspecter, d.accused, d.at.Sub(c.start), d.window)

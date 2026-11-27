@@ -99,9 +99,9 @@ func (c *cluster) checkConvergence(h *dsttest.Harness) {
 			if w.Since(start) > b.converge {
 				if c.spec.agentOff {
 					// D4: with no agent to reconnect, a side declared dead
-					// comes back only while gossip to the dead still reaches
-					// it: isolations shorter than the minimum suspicion
-					// timeout plus half of GossipToTheDeadTime. Longer ones
+					// comes back only if a dead message about it still
+					// reaches it after the heal: isolations shorter than the
+					// minimum suspicion timeout (isolationLimit). Longer ones
 					// are S5 (expected, documented), counted.
 					if l, limit := c.longestIsolation(), c.isolationLimit(); l > limit {
 						h.Logf("memberlist: C5 not required without the agent: an isolation of %v (limit %v): %v", l, limit, err)
@@ -129,6 +129,16 @@ func (c *cluster) checkConvergence(h *dsttest.Harness) {
 				return
 			}
 			for a, t := range c.pendingUpdates {
+				if !c.current(a) {
+					if d := c.diedAfter(a, t); d > b.converge {
+						h.Failf("C13: %s (boot %d): UpdateNode was blocked for %v before its process died", a.nd.name, a.boot, d)
+						return
+					}
+					if w.Since(t) > b.converge {
+						h.Sometimes("C13 relaxed: an UpdateNode whose process died mid-call")
+					}
+					continue
+				}
 				if w.Since(t) > b.converge && w.Since(start) > b.converge/2 {
 					h.Failf("C13: %s (boot %d): UpdateNode has been blocked since %v", a.nd.name, a.boot, t)
 					return
@@ -315,7 +325,7 @@ func (c *cluster) checkStates(h *dsttest.Harness, w *dst.World, b bounds) {
 		w.Sleep(10 * time.Millisecond)
 	}
 	for a, t := range c.pendingUpdates {
-		if w.Since(t) > b.converge {
+		if c.current(a) && w.Since(t) > b.converge {
 			h.Failf("C13: %s (boot %d): UpdateNode has been blocked since %v", a.nd.name, a.boot, t)
 		}
 	}
@@ -398,10 +408,15 @@ func (c *cluster) membersRight() error {
 }
 
 // isolationLimit is the longest isolation the cluster heals from without
-// the agent (D4).
+// the agent (D4): the minimum suspicion timeout. A node declared dead
+// during an isolation hears of it only from the dead message's λ
+// transmissions, spent within a few gossip intervals of the declaration;
+// after the heal nothing else reaches it (gossip only carries queued
+// broadcasts, dead nodes aren't probed, push-pull picks live peers), so
+// GossipToTheDeadTime doesn't extend the window (DST.md 7, N3; the
+// baseline's AgentOff seed 97).
 func (c *cluster) isolationLimit() time.Duration {
-	conf := c.k.config(nil, "x", "10.0.0.1", 0)
-	return c.minSuspicion() + conf.GossipToTheDeadTime/2
+	return c.minSuspicion()
 }
 
 // longestIsolation is the longest cut between two nodes, or pause, in the
@@ -429,4 +444,22 @@ func (c *cluster) longestIsolation() time.Duration {
 		}
 	}
 	return l
+}
+
+// current reports whether a is its node's current process, on a machine
+// that is up: an UpdateNode of a crashed or killed process never returns,
+// and C13 doesn't wait for it.
+func (c *cluster) current(a *agent) bool {
+	return a.nd.agent == a && !a.nd.m.Dead() && !a.nd.shut
+}
+
+// diedAfter is how long after t a's process died: its machine's first
+// downtime from t on (0 if none: then it isn't dead, or not from a crash).
+func (c *cluster) diedAfter(a *agent, t time.Time) time.Duration {
+	for _, iv := range a.nd.m.Downtime() {
+		if !iv.From.Before(t) {
+			return iv.From.Sub(t)
+		}
+	}
+	return 0
 }

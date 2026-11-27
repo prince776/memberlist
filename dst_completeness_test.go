@@ -61,14 +61,20 @@ func (c *cluster) checkCompleteness(h *dsttest.Harness) {
 				w.Sleep(10 * time.Millisecond)
 			}
 			l := losses[i]
-			if rem := l.at.Add(d).Sub(w.Now()); rem > 0 {
-				w.Sleep(rem)
+			step := max(c.k.config(nil, "x", "10.0.0.1", 0).ProbeInterval/4, time.Millisecond)
+			for {
+				err := c.detected(l)
+				if err == nil {
+					h.Logf("memberlist: %s's loss detected by every process in %v (bound %v)", l.nd.name, w.Since(l.at), d)
+					h.Sometimes("a lost machine detected by every process within D")
+					break
+				}
+				if w.Since(l.at) > d {
+					h.Failf("C6: %v, %v after it was lost (bound %v)", err, w.Since(l.at), d)
+					return
+				}
+				w.Sleep(step)
 			}
-			if err := c.detected(l); err != nil {
-				h.Failf("C6: %v, %v after it was lost (bound %v)", err, w.Since(l.at), d)
-				return
-			}
-			h.Sometimes("a lost machine detected by every process within D")
 		}
 	})
 }

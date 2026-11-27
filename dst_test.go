@@ -39,7 +39,7 @@ func setup(o dsttest.Options, spec clusterSpec) func(h *dsttest.Harness) {
 var full = clusterSpec{}
 
 func fullOpts(f dsttest.Faults) dsttest.Options {
-	return dsttest.Options{Seeds: 20, Faults: f, FaultPhase: 60 * time.Second, RecoveryPhase: 15 * time.Minute}
+	return dsttest.Options{Seeds: 20, Faults: f, FaultPhase: 60 * time.Second, RecoveryPhase: 15 * time.Minute, MaxSteps: 100_000_000}
 }
 
 // TestDSTFull (DST_FULL=1): the full tier, one sub-test per fault class.

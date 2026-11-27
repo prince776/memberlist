@@ -32,7 +32,7 @@ package memberlist
 //   - a slow machine's stalls lose a ping when one outlasts the time left.
 //
 // Per declaration, the timeline excuses it: the accused or the suspecter
-// down or paused, or the link between them cut, within the window before
+// down or paused, or any link to or from either cut, within the window before
 // it (the maximum suspicion timeout plus the awareness-scaled probe
 // interval), or the accused's process younger than the window, or gone.
 //
@@ -267,7 +267,6 @@ func (c *cluster) flapping() string {
 // excused says why a declaration is not held to strict accuracy ("" if
 // it is): the timeline around it.
 func (c *cluster) excused(d declaration) string {
-	h := c.h
 	from := d.at.Add(-d.window)
 	acc, sus := c.byName[d.accused], c.byName[d.suspecter]
 	switch {
@@ -279,8 +278,10 @@ func (c *cluster) excused(d declaration) string {
 		return "a machine was down"
 	case overlaps(acc.m.Pauses(), from, d.at), overlaps(sus.m.Pauses(), from, d.at):
 		return "a machine was paused"
-	case overlaps(h.Cut(acc.ip, sus.ip), from, d.at), overlaps(h.Cut(sus.ip, acc.ip), from, d.at):
-		return "the link was cut"
+	case c.cutAny(acc, from, d.at), c.cutAny(sus, from, d.at):
+		// A suspicion can start at a third node cut off from the accused
+		// and spread; its refutation can need paths through others.
+		return "a link of the accused or the suspecter was cut"
 	case acc.boot != d.accusedBoot:
 		return "the accused restarted"
 	}
@@ -321,4 +322,14 @@ func (c *cluster) logLinks() {
 		}
 		h.Logf("memberlist: links:%s", b.String())
 	}
+}
+
+// cutAny reports whether any link to or from n was cut in [from, to].
+func (c *cluster) cutAny(n *node, from, to time.Time) bool {
+	for _, o := range c.nodes {
+		if o != n && (overlaps(c.h.Cut(n.ip, o.ip), from, to) || overlaps(c.h.Cut(o.ip, n.ip), from, to)) {
+			return true
+		}
+	}
+	return false
 }

@@ -5,16 +5,17 @@ package memberlist
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"log"
 	"net"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	metrics "github.com/hashicorp/go-metrics"
 	sockaddr "github.com/hashicorp/go-sockaddr"
+	"github.com/prince776/go-dst-kit/dst"
 )
 
 const (
@@ -42,18 +43,23 @@ type NetTransportConfig struct {
 	// MetricLabels is a map of optional labels to apply to all metrics
 	// emitted by this transport.
 	MetricLabels []metrics.Label
+
+	// World is the go-dst-kit World whose network, goroutines and clock
+	// the transport uses (nil: the real World).
+	World *dst.World
 }
 
 // NetTransport is a Transport implementation that uses connectionless UDP for
 // packet operations, and ad-hoc TCP connections for stream operations.
 type NetTransport struct {
 	config       *NetTransportConfig
-	packetCh     chan *Packet
-	streamCh     chan net.Conn
+	packetCh     dst.Chan[*Packet]
+	streamCh     dst.Chan[net.Conn]
 	logger       *log.Logger
-	wg           sync.WaitGroup
-	tcpListeners []*net.TCPListener
-	udpListeners []*net.UDPConn
+	wg           dst.WaitGroup
+	tcpListeners []net.Listener
+	udpListeners []net.PacketConn
+	w            *dst.World
 	shutdown     atomic.Int32
 
 	metricLabels []metrics.Label
@@ -71,11 +77,16 @@ func NewNetTransport(config *NetTransportConfig) (*NetTransport, error) {
 	}
 
 	// Build out the new transport.
+	w := config.World
+	if w == nil {
+		w = theRealWorld()
+	}
 	var ok bool
 	t := NetTransport{
+		w:            w,
 		config:       config,
-		packetCh:     make(chan *Packet),
-		streamCh:     make(chan net.Conn),
+		packetCh:     dst.MakeChan[*Packet](w, 0),
+		streamCh:     dst.MakeChan[net.Conn](w, 0),
 		logger:       config.Logger,
 		metricLabels: config.MetricLabels,
 	}
@@ -93,7 +104,7 @@ func NewNetTransport(config *NetTransportConfig) (*NetTransport, error) {
 		ip := net.ParseIP(addr)
 
 		tcpAddr := &net.TCPAddr{IP: ip, Port: port}
-		tcpLn, err := net.ListenTCP("tcp", tcpAddr)
+		tcpLn, err := w.Net().Listen("tcp", tcpAddr.String())
 		if err != nil {
 			return nil, fmt.Errorf("failed to start TCP listener on %q port %d: %v", addr, port, err)
 		}
@@ -107,12 +118,14 @@ func NewNetTransport(config *NetTransportConfig) (*NetTransport, error) {
 		}
 
 		udpAddr := &net.UDPAddr{IP: ip, Port: port}
-		udpLn, err := net.ListenUDP("udp", udpAddr)
+		udpLn, err := w.Net().ListenPacket("udp", udpAddr.String())
 		if err != nil {
 			return nil, fmt.Errorf("failed to start UDP listener on %q port %d: %v", addr, port, err)
 		}
-		if err := setUDPRecvBuf(udpLn); err != nil {
-			return nil, fmt.Errorf("failed to resize UDP buffer: %v", err)
+		if uc, isUDP := udpLn.(*net.UDPConn); isUDP {
+			if err := setUDPRecvBuf(uc); err != nil {
+				return nil, fmt.Errorf("failed to resize UDP buffer: %v", err)
+			}
 		}
 		t.udpListeners = append(t.udpListeners, udpLn)
 	}
@@ -120,8 +133,14 @@ func NewNetTransport(config *NetTransportConfig) (*NetTransport, error) {
 	// Fire them up now that we've been able to create them all.
 	for i := 0; i < len(config.BindAddrs); i++ {
 		t.wg.Add(2)
-		go t.tcpListen(t.tcpListeners[i])
-		go t.udpListen(t.udpListeners[i])
+		{
+			goArg1 := t.tcpListeners[i]
+			w.Go(func() { t.tcpListen(goArg1) })
+		}
+		{
+			goArg2 := t.udpListeners[i]
+			w.Go(func() { t.udpListen(goArg2) })
+		}
 	}
 
 	ok = true
@@ -202,11 +221,16 @@ func (t *NetTransport) WriteToAddress(b []byte, a Address) (time.Time, error) {
 	// write call comes back, which will underestimate the time a little,
 	// but help account for any delays before the write occurs.
 	_, err = t.udpListeners[0].WriteTo(b, udpAddr)
-	return time.Now(), err
+	return t.world().Now(), err
 }
 
 // See Transport.
 func (t *NetTransport) PacketCh() <-chan *Packet {
+	return t.packetCh.Raw()
+}
+
+// See WorldTransport.
+func (t *NetTransport) PacketChan() dst.Chan[*Packet] {
 	return t.packetCh
 }
 
@@ -232,11 +256,12 @@ func (t *NetTransport) IngestPacket(conn net.Conn, addr net.Addr, now time.Time,
 	}
 
 	// Inject the packet.
-	t.packetCh <- &Packet{
+	t.packetCh.Send(&Packet{
 		Buf:       buf.Bytes(),
 		From:      addr,
 		Timestamp: now,
-	}
+	})
+
 	return nil
 }
 
@@ -250,18 +275,29 @@ func (t *NetTransport) DialTimeout(addr string, timeout time.Duration) (net.Conn
 func (t *NetTransport) DialAddressTimeout(a Address, timeout time.Duration) (net.Conn, error) {
 	addr := a.Addr
 
-	dialer := net.Dialer{Timeout: timeout}
-	return dialer.Dial("tcp", addr)
+	// As net.Dialer: a zero timeout is none.
+	ctx := context.Background()
+	if timeout != 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = dst.WithTimeout(t.world(), ctx, timeout)
+		defer cancel()
+	}
+	return t.world().Net().DialContext(ctx, "tcp", addr)
 }
 
 // See Transport.
 func (t *NetTransport) StreamCh() <-chan net.Conn {
+	return t.streamCh.Raw()
+}
+
+// See WorldTransport.
+func (t *NetTransport) StreamChan() dst.Chan[net.Conn] {
 	return t.streamCh
 }
 
 // See IngestionAwareTransport.
 func (t *NetTransport) IngestStream(conn net.Conn) error {
-	t.streamCh <- conn
+	t.streamCh.Send(conn)
 	return nil
 }
 
@@ -285,7 +321,7 @@ func (t *NetTransport) Shutdown() error {
 
 // tcpListen is a long running goroutine that accepts incoming TCP connections
 // and hands them off to the stream channel.
-func (t *NetTransport) tcpListen(tcpLn *net.TCPListener) {
+func (t *NetTransport) tcpListen(tcpLn net.Listener) {
 	defer t.wg.Done()
 
 	// baseDelay is the initial delay after an AcceptTCP() error before attempting again
@@ -298,7 +334,7 @@ func (t *NetTransport) tcpListen(tcpLn *net.TCPListener) {
 
 	var loopDelay time.Duration
 	for {
-		conn, err := tcpLn.AcceptTCP()
+		conn, err := tcpLn.Accept()
 		if err != nil {
 			if s := t.shutdown.Load(); s == 1 {
 				break
@@ -315,26 +351,26 @@ func (t *NetTransport) tcpListen(tcpLn *net.TCPListener) {
 			}
 
 			t.logger.Printf("[ERR] memberlist: Error accepting TCP connection: %v", err)
-			time.Sleep(loopDelay)
+			t.world().Sleep(loopDelay)
 			continue
 		}
 		// No error, reset loop delay
 		loopDelay = 0
 
-		t.streamCh <- conn
+		t.streamCh.Send(conn)
 	}
 }
 
 // udpListen is a long running goroutine that accepts incoming UDP packets and
 // hands them off to the packet channel.
-func (t *NetTransport) udpListen(udpLn *net.UDPConn) {
+func (t *NetTransport) udpListen(udpLn net.PacketConn) {
 	defer t.wg.Done()
 	for {
 		// Do a blocking read into a fresh buffer. Grab a time stamp as
 		// close as possible to the I/O.
 		buf := make([]byte, udpPacketBufSize)
 		n, addr, err := udpLn.ReadFrom(buf)
-		ts := time.Now()
+		ts := t.world().Now()
 		if err != nil {
 			if s := t.shutdown.Load(); s == 1 {
 				break
@@ -354,11 +390,12 @@ func (t *NetTransport) udpListen(udpLn *net.UDPConn) {
 
 		// Ingest the packet.
 		metrics.IncrCounterWithLabels([]string{"memberlist", "udp", "received"}, float32(n), t.metricLabels)
-		t.packetCh <- &Packet{
+		t.packetCh.Send(&Packet{
 			Buf:       buf[:n],
 			From:      addr,
 			Timestamp: ts,
-		}
+		})
+
 	}
 }
 
@@ -375,4 +412,13 @@ func setUDPRecvBuf(c *net.UDPConn) error {
 		size = size / 2
 	}
 	return err
+}
+
+// world is the transport's World: NetTransportConfig.World, else the real
+// one (also for a NetTransport made as a literal, as a test does).
+func (t *NetTransport) world() *dst.World {
+	if t.w != nil {
+		return t.w
+	}
+	return theRealWorld()
 }

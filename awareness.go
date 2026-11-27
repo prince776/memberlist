@@ -4,10 +4,10 @@
 package memberlist
 
 import (
-	"sync"
 	"time"
 
 	"github.com/hashicorp/go-metrics"
+	"github.com/prince776/go-dst-kit/dst"
 )
 
 // awareness manages a simple metric for tracking the estimated health of the
@@ -15,7 +15,7 @@ import (
 // real-time manner required for correct health checking of other nodes in the
 // cluster.
 type awareness struct {
-	sync.RWMutex
+	dst.RWMutex
 
 	// max is the upper threshold for the timeout scale (the score will be
 	// constrained to be from 0 <= score < max).

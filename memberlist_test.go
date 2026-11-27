@@ -13,16 +13,16 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	iretry "github.com/hashicorp/memberlist/internal/retry"
 	"github.com/miekg/dns"
+	"github.com/prince776/go-dst-kit/dst"
 	"github.com/stretchr/testify/require"
 )
 
-var bindLock sync.Mutex
+var bindLock dst.Mutex
 var bindNum byte = 10
 
 func getBindAddrNet(network byte) net.IP {
@@ -56,11 +56,11 @@ func testConfig(tb testing.TB) *Config {
 }
 
 func yield() {
-	time.Sleep(250 * time.Millisecond)
+	theRealWorld().Sleep(250 * time.Millisecond)
 }
 
 type MockDelegate struct {
-	mu          sync.Mutex
+	mu          dst.Mutex
 	meta        []byte
 	msgs        [][]byte
 	broadcasts  [][]byte
@@ -264,7 +264,7 @@ func TestCreate_checkBroadcastQueueMetrics(t *testing.T) {
 		}
 	}()
 
-	time.Sleep(3 * time.Second)
+	theRealWorld().Sleep(3 * time.Second)
 
 	sampleName := "consul.usage.test.memberlist.queue.broadcasts"
 	verifySampleExists(t, sampleName, sink)
@@ -571,7 +571,7 @@ func TestMemberList_ResolveAddr_TCP_First(t *testing.T) {
 	bindIP := getBindAddr()
 	bind := net.JoinHostPort(bindIP.String(), "0")
 
-	var wg sync.WaitGroup
+	var wg dst.WaitGroup
 	wg.Add(1)
 	server := &dns.Server{
 		Addr:              bind,
@@ -585,11 +585,12 @@ func TestMemberList_ResolveAddr_TCP_First(t *testing.T) {
 		}
 	}()
 
-	go func() {
+	theRealWorld().Go(func() {
 		if err := server.ListenAndServe(); err != nil && !strings.Contains(err.Error(), "use of closed network connection") {
 			t.Errorf("err: %v", err)
 		}
-	}()
+	})
+
 	wg.Wait()
 
 	// Get the actual bind address after server starts
@@ -1194,7 +1195,7 @@ func TestMemberlist_Leave(t *testing.T) {
 	require.NoError(t, err)
 
 	// Wait for leave
-	time.Sleep(10 * time.Millisecond)
+	theRealWorld().Sleep(10 * time.Millisecond)
 
 	// m1 should think dead
 	if len(m1.Members()) != 1 {
@@ -1586,16 +1587,16 @@ func TestMemberlist_SendTo(t *testing.T) {
 }
 
 func waitForCondition(t *testing.T, fn func() (bool, string)) {
-	start := time.Now()
+	start := theRealWorld().Now()
 
 	var msg string
-	for time.Since(start) < 20*time.Second {
+	for theRealWorld().Since(start) < 20*time.Second {
 		var done bool
 		done, msg = fn()
 		if done {
 			return
 		}
-		time.Sleep(5 * time.Millisecond)
+		theRealWorld().Sleep(5 * time.Millisecond)
 	}
 	t.Fatalf("timeout waiting for condition: %v", msg)
 }
@@ -1646,7 +1647,7 @@ func TestMemberlist_Join_DeadNode(t *testing.T) {
 	}()
 
 	// Ensure we don't hang forever
-	timer := time.AfterFunc(100*time.Millisecond, func() {
+	timer := theRealWorld().AfterFunc(100*time.Millisecond, func() {
 		panic("should have timed out by now")
 	})
 	defer timer.Stop()
@@ -1715,7 +1716,7 @@ func TestMemberlist_Join_Protocol_Compatibility(t *testing.T) {
 }
 
 var (
-	ipv6LoopbackAvailableOnce sync.Once
+	ipv6LoopbackAvailableOnce dst.Once
 	ipv6LoopbackAvailable     bool
 )
 
@@ -1919,7 +1920,7 @@ func TestMemberlist_conflictDelegate(t *testing.T) {
 }
 
 type MockPing struct {
-	mu      sync.Mutex
+	mu      dst.Mutex
 	other   *Node
 	rtt     time.Duration
 	payload []byte
@@ -1986,7 +1987,7 @@ func TestMemberlist_PingDelegate(t *testing.T) {
 	waitUntilSize(t, m1, 2)
 	waitUntilSize(t, m2, 2)
 
-	time.Sleep(2 * c1.ProbeInterval)
+	theRealWorld().Sleep(2 * c1.ProbeInterval)
 
 	require.NoError(t, m1.Shutdown())
 	require.NoError(t, m2.Shutdown())

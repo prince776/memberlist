@@ -3,6 +3,8 @@
 
 package memberlist
 
+import "github.com/prince776/go-dst-kit/dst"
+
 /*
 The broadcast mechanism works by maintaining a sorted list of messages to be
 sent out. When a message is to be broadcast, the retransmit count
@@ -18,7 +20,7 @@ then a following {alive M1 inc: 2} will invalidate that message
 type memberlistBroadcast struct {
 	node   string
 	msg    []byte
-	notify chan struct{}
+	notify dst.Chan[struct{}]
 }
 
 func (b *memberlistBroadcast) Invalidates(other Broadcast) bool {
@@ -42,22 +44,19 @@ func (b *memberlistBroadcast) Message() []byte {
 }
 
 func (b *memberlistBroadcast) Finished() {
-	select {
-	case b.notify <- struct{}{}:
-	default:
-	}
+	b.notify.TrySend(struct{}{})
 }
 
 // encodeAndBroadcast encodes a message and enqueues it for broadcast. Fails
 // silently if there is an encoding error.
 func (m *Memberlist) encodeAndBroadcast(node string, msgType messageType, msg any) {
-	m.encodeBroadcastNotify(node, msgType, msg, nil)
+	m.encodeBroadcastNotify(node, msgType, msg, dst.Chan[struct{}]{})
 }
 
 // encodeBroadcastNotify encodes a message and enqueues it for broadcast
 // and notifies the given channel when transmission is finished. Fails
 // silently if there is an encoding error.
-func (m *Memberlist) encodeBroadcastNotify(node string, msgType messageType, msg any, notify chan struct{}) {
+func (m *Memberlist) encodeBroadcastNotify(node string, msgType messageType, msg any, notify dst.Chan[struct{}]) {
 	buf, err := encode(msgType, msg, m.config.MsgpackUseNewTimeFormat)
 	if err != nil {
 		m.logger.Printf("[ERR] memberlist: Failed to encode message for broadcast: %s", err)
@@ -69,7 +68,7 @@ func (m *Memberlist) encodeBroadcastNotify(node string, msgType messageType, msg
 // queueBroadcast is used to start dissemination of a message. It will be
 // sent up to a configured number of times. The message could potentially
 // be invalidated by a future message about the same node
-func (m *Memberlist) queueBroadcast(node string, msg []byte, notify chan struct{}) {
+func (m *Memberlist) queueBroadcast(node string, msg []byte, notify dst.Chan[struct{}]) {
 	b := &memberlistBroadcast{node, msg, notify}
 	m.broadcasts.QueueBroadcast(b)
 }

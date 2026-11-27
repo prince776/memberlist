@@ -17,6 +17,7 @@ import (
 
 	metrics "github.com/hashicorp/go-metrics"
 	"github.com/hashicorp/go-msgpack/v2/codec"
+	"github.com/prince776/go-dst-kit/dst"
 )
 
 // This is the minimum and maximum protocol version that we can
@@ -226,12 +227,23 @@ func (m *Memberlist) encryptionVersion() encryptionVersion {
 // transport and hands them off for processing.
 func (m *Memberlist) streamListen() {
 	for {
-		select {
-		case conn := <-m.transport.StreamCh():
-			go m.handleConn(conn)
+		{
+			var sel1 int
+			var sel1v1 net.Conn
+			dst.Select(m.world(),
+				dst.OnRecv(m.streamCh, func(v net.Conn, _ bool) { sel1 = 1; sel1v1 = v }),
+				dst.OnRecv(m.shutdownCh, func(_ struct{}, _ bool) { sel1 = 2 }),
+			)
+			switch sel1 {
+			case 1:
+				conn := sel1v1
+				m.world().Go(func() { m.handleConn(conn) })
 
-		case <-m.shutdownCh:
-			return
+			case 2:
+				return
+			default:
+				panic("dstmigrate: no select case ran")
+			}
 		}
 	}
 }
@@ -242,7 +254,7 @@ func (m *Memberlist) handleConn(conn net.Conn) {
 
 	metrics.IncrCounterWithLabels([]string{"memberlist", "tcp", "accept"}, 1, m.metricLabels)
 
-	if err := conn.SetDeadline(time.Now().Add(m.config.TCPTimeout)); err != nil {
+	if err := conn.SetDeadline(m.world().Now().Add(m.config.TCPTimeout)); err != nil {
 		m.logger.Printf("Err: Could not set the deadline: %s", err)
 	}
 
@@ -364,12 +376,23 @@ func (m *Memberlist) handleConn(conn net.Conn) {
 // transport and hands them off for processing.
 func (m *Memberlist) packetListen() {
 	for {
-		select {
-		case packet := <-m.transport.PacketCh():
-			m.ingestPacket(packet.Buf, packet.From, packet.Timestamp)
+		{
+			var sel2 int
+			var sel2v1 *Packet
+			dst.Select(m.world(),
+				dst.OnRecv(m.packetCh, func(v *Packet, _ bool) { sel2 = 1; sel2v1 = v }),
+				dst.OnRecv(m.shutdownCh, func(_ struct{}, _ bool) { sel2 = 2 }),
+			)
+			switch sel2 {
+			case 1:
+				packet := sel2v1
+				m.ingestPacket(packet.Buf, packet.From, packet.Timestamp)
 
-		case <-m.shutdownCh:
-			return
+			case 2:
+				return
+			default:
+				panic("dstmigrate: no select case ran")
+			}
 		}
 	}
 }
@@ -480,9 +503,18 @@ func (m *Memberlist) handleCommand(buf []byte, from net.Addr, timestamp time.Tim
 		m.msgQueueLock.Unlock()
 
 		// Notify of pending message
-		select {
-		case m.handoffCh <- struct{}{}:
-		default:
+		{
+			var sel3 int
+			dst.Select(m.world(),
+				dst.OnSend(m.handoffCh, struct{}{}, func() { sel3 = 1 }),
+				dst.Default(func() { sel3 = 2 }),
+			)
+			switch sel3 {
+			case 1:
+			case 2:
+			default:
+				panic("dstmigrate: no select case ran")
+			}
 		}
 
 	default:
@@ -512,33 +544,42 @@ func (m *Memberlist) getNextMessage() (msgHandoff, bool) {
 // blocking the listener which may cause ping/ack messages to be delayed.
 func (m *Memberlist) packetHandler() {
 	for {
-		select {
-		case <-m.handoffCh:
-			for {
-				msg, ok := m.getNextMessage()
-				if !ok {
-					break
-				}
-				msgType := msg.msgType
-				buf := msg.buf
-				from := msg.from
+		{
+			var sel4 int
+			dst.Select(m.world(),
+				dst.OnRecv(m.handoffCh, func(_ struct{}, _ bool) { sel4 = 1 }),
+				dst.OnRecv(m.shutdownCh, func(_ struct{}, _ bool) { sel4 = 2 }),
+			)
+			switch sel4 {
+			case 1:
+				for {
+					msg, ok := m.getNextMessage()
+					if !ok {
+						break
+					}
+					msgType := msg.msgType
+					buf := msg.buf
+					from := msg.from
 
-				switch msgType {
-				case suspectMsg:
-					m.handleSuspect(buf, from)
-				case aliveMsg:
-					m.handleAlive(buf, from)
-				case deadMsg:
-					m.handleDead(buf, from)
-				case userMsg:
-					m.handleUser(buf, from)
-				default:
-					m.logger.Printf("[ERR] memberlist: Message type (%d) not supported %s (packet handler)", msgType, LogAddress(from))
+					switch msgType {
+					case suspectMsg:
+						m.handleSuspect(buf, from)
+					case aliveMsg:
+						m.handleAlive(buf, from)
+					case deadMsg:
+						m.handleDead(buf, from)
+					case userMsg:
+						m.handleUser(buf, from)
+					default:
+						m.logger.Printf("[ERR] memberlist: Message type (%d) not supported %s (packet handler)", msgType, LogAddress(from))
+					}
 				}
+
+			case 2:
+				return
+			default:
+				panic("dstmigrate: no select case ran")
 			}
-
-		case <-m.shutdownCh:
-			return
 		}
 	}
 }
@@ -631,10 +672,10 @@ func (m *Memberlist) handleIndirectPing(buf []byte, from net.Addr) {
 	}
 
 	// Setup a response handler to relay the ack
-	cancelCh := make(chan struct{})
+	cancelCh := dst.MakeChan[struct{}](m.world(), 0)
 	respHandler := func(payload []byte, timestamp time.Time) {
 		// Try to prevent the nack if we've caught it in time.
-		close(cancelCh)
+		cancelCh.Close()
 
 		ack := ackResp{ind.SeqNo, nil}
 		a := Address{
@@ -659,21 +700,31 @@ func (m *Memberlist) handleIndirectPing(buf []byte, from net.Addr) {
 
 	// Setup a timer to fire off a nack if no ack is seen in time.
 	if ind.Nack {
-		go func() {
-			select {
-			case <-cancelCh:
-				return
-			case <-time.After(m.config.ProbeTimeout):
-				nack := nackResp{ind.SeqNo}
-				a := Address{
-					Addr: indAddr,
-					Name: ind.SourceNode,
-				}
-				if err := m.encodeAndSendMsg(a, nackRespMsg, &nack); err != nil {
-					m.logger.Printf("[ERR] memberlist: Failed to send nack: %s %s", err, LogStringAddress(indAddr))
+		m.world().Go(func() {
+			{
+				var sel5 int
+				dst.Select(m.world(),
+					dst.OnRecv(cancelCh, func(_ struct{}, _ bool) { sel5 = 1 }),
+					dst.OnRecv(m.world().After(m.config.ProbeTimeout), func(_ time.Time, _ bool) { sel5 = 2 }),
+				)
+				switch sel5 {
+				case 1:
+					return
+				case 2:
+					nack := nackResp{ind.SeqNo}
+					a := Address{
+						Addr: indAddr,
+						Name: ind.SourceNode,
+					}
+					if err := m.encodeAndSendMsg(a, nackRespMsg, &nack); err != nil {
+						m.logger.Printf("[ERR] memberlist: Failed to send nack: %s %s", err, LogStringAddress(indAddr))
+					}
+				default:
+					panic("dstmigrate: no select case ran")
 				}
 			}
-		}()
+		})
+
 	}
 }
 
@@ -752,7 +803,7 @@ func (m *Memberlist) handleAlive(buf []byte, from net.Addr) {
 		live.Port = uint16(m.config.BindPort)
 	}
 
-	m.aliveNode(&live, nil, false)
+	m.aliveNode(&live, dst.Chan[struct{}]{}, false)
 }
 
 func (m *Memberlist) handleDead(buf []byte, from net.Addr) {
@@ -878,7 +929,7 @@ func (m *Memberlist) rawSendMsgPacket(a Address, node *Node, msg []byte) error {
 			packetLabel = []byte(m.config.Label)
 			buf         bytes.Buffer
 		)
-		err := encryptPayload(m.encryptionVersion(), primaryKey, msg, packetLabel, &buf)
+		err := encryptPayloadRand(dst.CryptoReader(m.world()), m.encryptionVersion(), primaryKey, msg, packetLabel, &buf)
 		if err != nil {
 			m.logger.Printf("[ERR] memberlist: Encryption of message failed: %v", err)
 			return err
@@ -983,7 +1034,7 @@ func (m *Memberlist) sendAndReceiveState(a Address, join bool) ([]pushNodeState,
 		return nil, nil, err
 	}
 
-	if err := conn.SetDeadline(time.Now().Add(m.config.TCPTimeout)); err != nil {
+	if err := conn.SetDeadline(m.world().Now().Add(m.config.TCPTimeout)); err != nil {
 		m.logger.Printf("Err: Could not set the deadline: %s", err)
 	}
 	msgType, bufConn, dec, err := m.readStream(conn, m.config.Label)
@@ -1013,7 +1064,7 @@ func (m *Memberlist) sendAndReceiveState(a Address, join bool) ([]pushNodeState,
 // sendLocalState is invoked to send our local state over a stream connection.
 func (m *Memberlist) sendLocalState(conn net.Conn, join bool, streamLabel string) error {
 	// Setup a deadline
-	if err := conn.SetDeadline(time.Now().Add(m.config.TCPTimeout)); err != nil {
+	if err := conn.SetDeadline(m.world().Now().Add(m.config.TCPTimeout)); err != nil {
 		m.logger.Printf("Err: Could not set the deadline: %s", err)
 	}
 
@@ -1114,7 +1165,7 @@ func (m *Memberlist) encryptLocalState(sendBuf []byte, streamLabel string) ([]by
 
 	// Write the encrypted cipher text to the buffer
 	key := m.config.Keyring.GetPrimaryKey()
-	err := encryptPayload(encVsn, key, sendBuf, dataBytes, &buf)
+	err := encryptPayloadRand(dst.CryptoReader(m.world()), encVsn, key, sendBuf, dataBytes, &buf)
 	if err != nil {
 		return nil, err
 	}
@@ -1371,7 +1422,7 @@ func (m *Memberlist) sendPingAndWaitForAck(a Address, ping ping, deadline time.T
 		return false, errNodeNamesAreRequired
 	}
 
-	conn, err := m.transport.DialAddressTimeout(a, time.Until(deadline))
+	conn, err := m.transport.DialAddressTimeout(a, m.world().Until(deadline))
 	if err != nil {
 		// If the node is actually dead we expect this to fail, so we
 		// shouldn't spam the logs with it. After this point, errors

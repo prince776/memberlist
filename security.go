@@ -7,8 +7,8 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/rand"
 	"fmt"
+	dstpkg "github.com/prince776/go-dst-kit/dst"
 	"io"
 )
 
@@ -87,6 +87,15 @@ func encryptedLength(vsn encryptionVersion, inp int) int {
 // We make use of AES-128 in GCM mode. New byte buffer is the version,
 // nonce, ciphertext and tag
 func encryptPayload(vsn encryptionVersion, key []byte, msg []byte, data []byte, dst *bytes.Buffer) error {
+	return encryptPayloadRand(cryptoRand, vsn, key, msg, data, dst)
+}
+
+// cryptoRand is crypto/rand.Reader: the real World's.
+var cryptoRand = dstpkg.CryptoReader(theRealWorld())
+
+// encryptPayloadRand is encryptPayload with the nonce drawn from rnd (a
+// World's dst.CryptoReader, so a simulation replays).
+func encryptPayloadRand(rnd io.Reader, vsn encryptionVersion, key []byte, msg []byte, data []byte, dst *bytes.Buffer) error {
 	// Get the AES block cipher
 	aesBlock, err := aes.NewCipher(key)
 	if err != nil {
@@ -107,7 +116,7 @@ func encryptPayload(vsn encryptionVersion, key []byte, msg []byte, data []byte, 
 	dst.WriteByte(byte(vsn))
 
 	// Add a random nonce
-	_, err = io.CopyN(dst, rand.Reader, nonceSize)
+	_, err = io.CopyN(dst, rnd, nonceSize)
 	if err != nil {
 		return err
 	}

@@ -11,13 +11,13 @@ import (
 	"os"
 	"reflect"
 	"strconv"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	metrics "github.com/hashicorp/go-metrics"
 	iretry "github.com/hashicorp/memberlist/internal/retry"
+	"github.com/prince776/go-dst-kit/dst"
 	"github.com/stretchr/testify/require"
 )
 
@@ -72,7 +72,7 @@ func TestMemberList_Probe(t *testing.T) {
 		Incarnation: 1,
 		Vsn:         m1.config.BuildVsnArray(),
 	}
-	m1.aliveNode(&a1, nil, true)
+	m1.aliveNode(&a1, dst.Chan[struct{}]{}, true)
 	a2 := alive{
 		Node:        addr2.String(),
 		Addr:        []byte(addr2),
@@ -80,7 +80,7 @@ func TestMemberList_Probe(t *testing.T) {
 		Incarnation: 1,
 		Vsn:         m2.config.BuildVsnArray(),
 	}
-	m1.aliveNode(&a2, nil, false)
+	m1.aliveNode(&a2, dst.Chan[struct{}]{}, false)
 
 	// should ping addr2
 	m1.probe()
@@ -136,13 +136,13 @@ func TestMemberList_ProbeNode_Suspect(t *testing.T) {
 		}
 	}()
 	a1 := alive{Node: addr1.String(), Addr: ip1, Port: uint16(bindPort), Incarnation: 1, Vsn: m1.config.BuildVsnArray()}
-	m1.aliveNode(&a1, nil, true)
+	m1.aliveNode(&a1, dst.Chan[struct{}]{}, true)
 	a2 := alive{Node: addr2.String(), Addr: ip2, Port: uint16(bindPort), Incarnation: 1, Vsn: m2.config.BuildVsnArray()}
-	m1.aliveNode(&a2, nil, false)
+	m1.aliveNode(&a2, dst.Chan[struct{}]{}, false)
 	a3 := alive{Node: addr3.String(), Addr: ip3, Port: uint16(bindPort), Incarnation: 1, Vsn: m3.config.BuildVsnArray()}
-	m1.aliveNode(&a3, nil, false)
+	m1.aliveNode(&a3, dst.Chan[struct{}]{}, false)
 	a4 := alive{Node: addr4.String(), Addr: ip4, Port: uint16(bindPort), Incarnation: 1, Vsn: m1.config.BuildVsnArray()}
-	m1.aliveNode(&a4, nil, false)
+	m1.aliveNode(&a4, dst.Chan[struct{}]{}, false)
 
 	n := m1.nodeMap[addr4.String()]
 	m1.probeNode(n)
@@ -151,7 +151,7 @@ func TestMemberList_ProbeNode_Suspect(t *testing.T) {
 	if n.State != StateSuspect {
 		t.Fatalf("Expect node to be suspect")
 	}
-	time.Sleep(10 * time.Millisecond)
+	theRealWorld().Sleep(10 * time.Millisecond)
 
 	// One of the peers should have attempted an indirect probe.
 	if s2, s3 := atomic.LoadUint32(&m2.sequenceNum), atomic.LoadUint32(&m3.sequenceNum); s2 != 1 && s3 != 1 {
@@ -197,7 +197,7 @@ func TestMemberList_ProbeNode_Suspect_Dogpile(t *testing.T) {
 			bindPort := m.config.BindPort
 
 			a := alive{Node: addr.String(), Addr: []byte(addr), Port: uint16(bindPort), Incarnation: 1, Vsn: m.config.BuildVsnArray()}
-			m.aliveNode(&a, nil, true)
+			m.aliveNode(&a, dst.Chan[struct{}]{}, true)
 
 			// Make all but one peer be an real, alive instance.
 			var peers []*Memberlist
@@ -217,14 +217,14 @@ func TestMemberList_ProbeNode_Suspect_Dogpile(t *testing.T) {
 				peers = append(peers, peer)
 
 				a = alive{Node: peerAddr.String(), Addr: []byte(peerAddr), Port: uint16(bindPort), Incarnation: 1, Vsn: m.config.BuildVsnArray()}
-				m.aliveNode(&a, nil, false)
+				m.aliveNode(&a, dst.Chan[struct{}]{}, false)
 			}
 
 			// Just use a bogus address for the last peer so it doesn't respond
 			// to pings, but tell the memberlist it's alive.
 			badPeerAddr := getBindAddr()
 			a = alive{Node: badPeerAddr.String(), Addr: []byte(badPeerAddr), Port: uint16(bindPort), Incarnation: 1, Vsn: m.config.BuildVsnArray()}
-			m.aliveNode(&a, nil, false)
+			m.aliveNode(&a, dst.Chan[struct{}]{}, false)
 
 			// Force a probe, which should start us into the suspect state.
 			m.probeNodeByAddr(badPeerAddr.String())
@@ -243,7 +243,7 @@ func TestMemberList_ProbeNode_Suspect_Dogpile(t *testing.T) {
 			// Wait until right before the timeout and make sure the timer
 			// hasn't fired.
 			fudge := 25 * time.Millisecond
-			time.Sleep(c.expected - fudge)
+			theRealWorld().Sleep(c.expected - fudge)
 
 			if m.getNodeState(badPeerAddr.String()) != StateSuspect {
 				t.Fatalf("case %d: expected node to still be suspect", i)
@@ -251,7 +251,7 @@ func TestMemberList_ProbeNode_Suspect_Dogpile(t *testing.T) {
 
 			// Wait through the timeout and a little after to make sure the
 			// timer fires.
-			time.Sleep(2 * fudge)
+			theRealWorld().Sleep(2 * fudge)
 
 			if m.getNodeState(badPeerAddr.String()) != StateDead {
 				t.Fatalf("case %d: expected node to be dead", i)
@@ -628,11 +628,11 @@ func TestMemberList_ProbeNode_Awareness_Degraded(t *testing.T) {
 	}()
 
 	a1 := alive{Node: addr1.String(), Addr: ip1, Port: uint16(bindPort), Incarnation: 1, Vsn: m1.config.BuildVsnArray()}
-	m1.aliveNode(&a1, nil, true)
+	m1.aliveNode(&a1, dst.Chan[struct{}]{}, true)
 	a2 := alive{Node: addr2.String(), Addr: ip2, Port: uint16(bindPort), Incarnation: 1, Vsn: m2.config.BuildVsnArray()}
-	m1.aliveNode(&a2, nil, false)
+	m1.aliveNode(&a2, dst.Chan[struct{}]{}, false)
 	a3 := alive{Node: addr3.String(), Addr: ip3, Port: uint16(bindPort), Incarnation: 1, Vsn: m3.config.BuildVsnArray()}
-	m1.aliveNode(&a3, nil, false)
+	m1.aliveNode(&a3, dst.Chan[struct{}]{}, false)
 
 	vsn4 := []uint8{
 		ProtocolVersionMin, ProtocolVersionMax, ProtocolVersionMin,
@@ -640,7 +640,7 @@ func TestMemberList_ProbeNode_Awareness_Degraded(t *testing.T) {
 	}
 	// Node 4 never gets started.
 	a4 := alive{Node: addr4.String(), Addr: ip4, Port: uint16(bindPort), Incarnation: 1, Vsn: vsn4}
-	m1.aliveNode(&a4, nil, false)
+	m1.aliveNode(&a4, dst.Chan[struct{}]{}, false)
 
 	// Start the health in a degraded state.
 	m1.awareness.ApplyDelta(1)
@@ -650,9 +650,9 @@ func TestMemberList_ProbeNode_Awareness_Degraded(t *testing.T) {
 
 	// Have node m1 probe m4.
 	n := m1.nodeMap[addr4.String()]
-	startProbe := time.Now()
+	startProbe := theRealWorld().Now()
 	m1.probeNode(n)
-	probeTime := time.Since(startProbe)
+	probeTime := theRealWorld().Since(startProbe)
 
 	// Node should be reported suspect.
 	if n.State != StateSuspect {
@@ -722,11 +722,11 @@ func TestMemberList_ProbeNode_Wrong_VSN(t *testing.T) {
 	}()
 
 	a1 := alive{Node: addr1.String(), Addr: ip1, Port: uint16(bindPort), Incarnation: 1, Vsn: m1.config.BuildVsnArray()}
-	m1.aliveNode(&a1, nil, true)
+	m1.aliveNode(&a1, dst.Chan[struct{}]{}, true)
 	a2 := alive{Node: addr2.String(), Addr: ip2, Port: uint16(bindPort), Incarnation: 1, Vsn: m2.config.BuildVsnArray()}
-	m1.aliveNode(&a2, nil, false)
+	m1.aliveNode(&a2, dst.Chan[struct{}]{}, false)
 	a3 := alive{Node: addr3.String(), Addr: ip3, Port: uint16(bindPort), Incarnation: 1, Vsn: m3.config.BuildVsnArray()}
-	m1.aliveNode(&a3, nil, false)
+	m1.aliveNode(&a3, dst.Chan[struct{}]{}, false)
 
 	vsn4 := []uint8{
 		0, 0, 0,
@@ -734,7 +734,7 @@ func TestMemberList_ProbeNode_Wrong_VSN(t *testing.T) {
 	}
 	// Node 4 never gets started.
 	a4 := alive{Node: addr4.String(), Addr: ip4, Port: uint16(bindPort), Incarnation: 1, Vsn: vsn4}
-	m1.aliveNode(&a4, nil, false)
+	m1.aliveNode(&a4, dst.Chan[struct{}]{}, false)
 
 	// Start the health in a degraded state.
 	m1.awareness.ApplyDelta(1)
@@ -777,9 +777,9 @@ func TestMemberList_ProbeNode_Awareness_Improved(t *testing.T) {
 	}()
 
 	a1 := alive{Node: addr1.String(), Addr: ip1, Port: uint16(bindPort), Incarnation: 1, Vsn: m1.config.BuildVsnArray()}
-	m1.aliveNode(&a1, nil, true)
+	m1.aliveNode(&a1, dst.Chan[struct{}]{}, true)
 	a2 := alive{Node: addr2.String(), Addr: ip2, Port: uint16(bindPort), Incarnation: 1, Vsn: m2.config.BuildVsnArray()}
-	m1.aliveNode(&a2, nil, false)
+	m1.aliveNode(&a2, dst.Chan[struct{}]{}, false)
 
 	// Start the health in a degraded state.
 	m1.awareness.ApplyDelta(1)
@@ -838,25 +838,25 @@ func TestMemberList_ProbeNode_Awareness_MissedNack(t *testing.T) {
 	})
 
 	a1 := alive{Node: addr1.String(), Addr: ip1, Port: uint16(bindPort), Incarnation: 1, Vsn: m1.config.BuildVsnArray()}
-	m1.aliveNode(&a1, nil, true)
+	m1.aliveNode(&a1, dst.Chan[struct{}]{}, true)
 	a2 := alive{Node: addr2.String(), Addr: ip2, Port: uint16(bindPort), Incarnation: 1, Vsn: m1.config.BuildVsnArray()}
-	m1.aliveNode(&a2, nil, false)
+	m1.aliveNode(&a2, dst.Chan[struct{}]{}, false)
 
 	vsn := m1.config.BuildVsnArray()
 	// Node 3 and node 4 never get started.
 	a3 := alive{Node: addr3.String(), Addr: ip3, Port: uint16(bindPort), Incarnation: 1, Vsn: vsn}
-	m1.aliveNode(&a3, nil, false)
+	m1.aliveNode(&a3, dst.Chan[struct{}]{}, false)
 	a4 := alive{Node: addr4.String(), Addr: ip4, Port: uint16(bindPort), Incarnation: 1, Vsn: vsn}
-	m1.aliveNode(&a4, nil, false)
+	m1.aliveNode(&a4, dst.Chan[struct{}]{}, false)
 
 	// Make sure health looks good.
 	require.Equal(t, 0, m1.GetHealthScore())
 
 	// Have node m1 probe m4, which isn't up
 	n := m1.nodeMap[addr4.String()]
-	startProbe := time.Now()
+	startProbe := theRealWorld().Now()
 	m1.probeNode(n)
-	probeTime := time.Since(startProbe)
+	probeTime := theRealWorld().Since(startProbe)
 
 	// Node should be reported suspect.
 
@@ -924,15 +924,15 @@ func TestMemberList_ProbeNode_Awareness_OldProtocol(t *testing.T) {
 	}()
 
 	a1 := alive{Node: addr1.String(), Addr: ip1, Port: uint16(bindPort), Incarnation: 1}
-	m1.aliveNode(&a1, nil, true)
+	m1.aliveNode(&a1, dst.Chan[struct{}]{}, true)
 	a2 := alive{Node: addr2.String(), Addr: ip2, Port: uint16(bindPort), Incarnation: 1}
-	m1.aliveNode(&a2, nil, false)
+	m1.aliveNode(&a2, dst.Chan[struct{}]{}, false)
 	a3 := alive{Node: addr3.String(), Addr: ip3, Port: uint16(bindPort), Incarnation: 1}
-	m1.aliveNode(&a3, nil, false)
+	m1.aliveNode(&a3, dst.Chan[struct{}]{}, false)
 
 	// Node 4 never gets started.
 	a4 := alive{Node: addr4.String(), Addr: ip4, Port: uint16(bindPort), Incarnation: 1}
-	m1.aliveNode(&a4, nil, false)
+	m1.aliveNode(&a4, dst.Chan[struct{}]{}, false)
 
 	// Make sure health looks good.
 	if score := m1.GetHealthScore(); score != 0 {
@@ -941,9 +941,9 @@ func TestMemberList_ProbeNode_Awareness_OldProtocol(t *testing.T) {
 
 	// Have node m1 probe m4.
 	n := m1.nodeMap[addr4.String()]
-	startProbe := time.Now()
+	startProbe := theRealWorld().Now()
 	m1.probeNode(n)
-	probeTime := time.Since(startProbe)
+	probeTime := theRealWorld().Since(startProbe)
 
 	// Node should be reported suspect.
 	if n.State != StateSuspect {
@@ -956,7 +956,7 @@ func TestMemberList_ProbeNode_Awareness_OldProtocol(t *testing.T) {
 	}
 
 	// Confirm at least one of the peers attempted an indirect probe.
-	time.Sleep(probeTimeMax)
+	theRealWorld().Sleep(probeTimeMax)
 	if m2.sequenceNum != 1 && m3.sequenceNum != 1 {
 		t.Fatalf("bad seqnos %v, %v", m2.sequenceNum, m3.sequenceNum)
 	}
@@ -998,9 +998,9 @@ func TestMemberList_ProbeNode_Buddy(t *testing.T) {
 	a1 := alive{Node: addr1.String(), Addr: ip1, Port: uint16(bindPort), Incarnation: 1, Vsn: m1.config.BuildVsnArray()}
 	a2 := alive{Node: addr2.String(), Addr: ip2, Port: uint16(bindPort), Incarnation: 1, Vsn: m2.config.BuildVsnArray()}
 
-	m1.aliveNode(&a1, nil, true)
-	m1.aliveNode(&a2, nil, false)
-	m2.aliveNode(&a2, nil, true)
+	m1.aliveNode(&a1, dst.Chan[struct{}]{}, true)
+	m1.aliveNode(&a2, dst.Chan[struct{}]{}, false)
+	m2.aliveNode(&a2, dst.Chan[struct{}]{}, true)
 
 	// Force the state to suspect so we piggyback a suspect message with the ping.
 	// We should see this get refuted later, and the ping will succeed.
@@ -1052,9 +1052,9 @@ func TestMemberList_ProbeNode(t *testing.T) {
 	}()
 
 	a1 := alive{Node: addr1.String(), Addr: ip1, Port: uint16(bindPort), Incarnation: 1}
-	m1.aliveNode(&a1, nil, true)
+	m1.aliveNode(&a1, dst.Chan[struct{}]{}, true)
 	a2 := alive{Node: addr2.String(), Addr: ip2, Port: uint16(bindPort), Incarnation: 1}
-	m1.aliveNode(&a2, nil, false)
+	m1.aliveNode(&a2, dst.Chan[struct{}]{}, false)
 
 	n := m1.nodeMap[addr2.String()]
 	m1.probeNode(n)
@@ -1098,9 +1098,9 @@ func TestMemberList_Ping(t *testing.T) {
 	}()
 
 	a1 := alive{Node: addr1.String(), Addr: ip1, Port: uint16(bindPort), Incarnation: 1}
-	m1.aliveNode(&a1, nil, true)
+	m1.aliveNode(&a1, dst.Chan[struct{}]{}, true)
 	a2 := alive{Node: addr2.String(), Addr: ip2, Port: uint16(bindPort), Incarnation: 1}
-	m1.aliveNode(&a2, nil, false)
+	m1.aliveNode(&a2, dst.Chan[struct{}]{}, false)
 
 	// Do a legit ping.
 	n := m1.nodeMap[addr2.String()]
@@ -1134,11 +1134,11 @@ func TestMemberList_ResetNodes(t *testing.T) {
 	}()
 
 	a1 := alive{Node: "test1", Addr: []byte{127, 0, 0, 1}, Incarnation: 1, Vsn: m.config.BuildVsnArray()}
-	m.aliveNode(&a1, nil, false)
+	m.aliveNode(&a1, dst.Chan[struct{}]{}, false)
 	a2 := alive{Node: "test2", Addr: []byte{127, 0, 0, 2}, Incarnation: 1, Vsn: m.config.BuildVsnArray()}
-	m.aliveNode(&a2, nil, false)
+	m.aliveNode(&a2, dst.Chan[struct{}]{}, false)
 	a3 := alive{Node: "test3", Addr: []byte{127, 0, 0, 3}, Incarnation: 1, Vsn: m.config.BuildVsnArray()}
-	m.aliveNode(&a3, nil, false)
+	m.aliveNode(&a3, dst.Chan[struct{}]{}, false)
 	d := dead{Node: "test2", Incarnation: 1}
 	m.deadNode(&d)
 
@@ -1150,7 +1150,7 @@ func TestMemberList_ResetNodes(t *testing.T) {
 		t.Fatalf("test2 should not be unmapped")
 	}
 
-	time.Sleep(200 * time.Millisecond)
+	theRealWorld().Sleep(200 * time.Millisecond)
 	m.resetNodes()
 	if len(m.nodes) != 2 {
 		t.Fatalf("Bad length")
@@ -1183,12 +1183,12 @@ func ackHandlerExists(t *testing.T, m *Memberlist) bool {
 func TestMemberList_setProbeChannels(t *testing.T) {
 	m := &Memberlist{ackHandlers: make(map[uint32]*ackHandler)}
 
-	ch := make(chan ackMessage, 1)
-	m.setProbeChannels(0, ch, nil, 10*time.Millisecond)
+	ch := dst.MakeChan[ackMessage](theRealWorld(), 1)
+	m.setProbeChannels(0, ch, dst.Chan[struct{}]{}, 10*time.Millisecond)
 
 	require.True(t, ackHandlerExists(t, m), "missing handler")
 
-	time.Sleep(20 * time.Millisecond)
+	theRealWorld().Sleep(20 * time.Millisecond)
 
 	require.False(t, ackHandlerExists(t, m), "non-reaped handler")
 }
@@ -1201,7 +1201,7 @@ func TestMemberList_setAckHandler(t *testing.T) {
 
 	require.True(t, ackHandlerExists(t, m), "missing handler")
 
-	time.Sleep(20 * time.Millisecond)
+	theRealWorld().Sleep(20 * time.Millisecond)
 
 	require.False(t, ackHandlerExists(t, m), "non-reaped handler")
 }
@@ -1210,14 +1210,14 @@ func TestMemberList_invokeAckHandler(t *testing.T) {
 	m := &Memberlist{ackHandlers: make(map[uint32]*ackHandler)}
 
 	// Does nothing
-	m.invokeAckHandler(ackResp{}, time.Now())
+	m.invokeAckHandler(ackResp{}, theRealWorld().Now())
 
 	var b bool
 	f := func(payload []byte, timestamp time.Time) { b = true }
 	m.setAckHandler(0, f, 10*time.Millisecond)
 
 	// Should set b
-	m.invokeAckHandler(ackResp{0, nil}, time.Now())
+	m.invokeAckHandler(ackResp{0, nil}, theRealWorld().Now())
 	if !b {
 		t.Fatalf("b not set")
 	}
@@ -1231,29 +1231,41 @@ func TestMemberList_invokeAckHandler_Channel_Ack(t *testing.T) {
 	ack := ackResp{0, []byte{0, 0, 0}}
 
 	// Does nothing
-	m.invokeAckHandler(ack, time.Now())
+	m.invokeAckHandler(ack, theRealWorld().Now())
 
-	ackCh := make(chan ackMessage, 1)
-	nackCh := make(chan struct{}, 1)
+	ackCh := dst.MakeChan[ackMessage](theRealWorld(), 1)
+	nackCh := dst.MakeChan[struct{}](theRealWorld(), 1)
 	m.setProbeChannels(0, ackCh, nackCh, 10*time.Millisecond)
 
 	// Should send message
-	m.invokeAckHandler(ack, time.Now())
+	m.invokeAckHandler(ack, theRealWorld().Now())
 
-	select {
-	case v := <-ackCh:
-		if v.Complete != true {
-			t.Fatalf("Bad value")
+	{
+		var sel1 int
+		var sel1v1 ackMessage
+		dst.Select(theRealWorld(),
+			dst.OnRecv(ackCh, func(v ackMessage, _ bool) { sel1 = 1; sel1v1 = v }),
+			dst.OnRecv(nackCh, func(_ struct{}, _ bool) { sel1 = 2 }),
+			dst.Default(func() { sel1 = 3 }),
+		)
+		switch sel1 {
+		case 1:
+			v := sel1v1
+			if v.Complete != true {
+				t.Fatalf("Bad value")
+			}
+			if !bytes.Equal(v.Payload, ack.Payload) {
+				t.Fatalf("wrong payload. expected: %v; actual: %v", ack.Payload, v.Payload)
+			}
+
+		case 2:
+			t.Fatalf("should not get a nack")
+
+		case 3:
+			t.Fatalf("message not sent")
+		default:
+			panic("dstmigrate: no select case ran")
 		}
-		if !bytes.Equal(v.Payload, ack.Payload) {
-			t.Fatalf("wrong payload. expected: %v; actual: %v", ack.Payload, v.Payload)
-		}
-
-	case <-nackCh:
-		t.Fatalf("should not get a nack")
-
-	default:
-		t.Fatalf("message not sent")
 	}
 
 	require.False(t, ackHandlerExists(t, m), "non-reaped handler")
@@ -1267,22 +1279,32 @@ func TestMemberList_invokeAckHandler_Channel_Nack(t *testing.T) {
 	// Does nothing.
 	m.invokeNackHandler(nack)
 
-	ackCh := make(chan ackMessage, 1)
-	nackCh := make(chan struct{}, 1)
+	ackCh := dst.MakeChan[ackMessage](theRealWorld(), 1)
+	nackCh := dst.MakeChan[struct{}](theRealWorld(), 1)
 	m.setProbeChannels(0, ackCh, nackCh, 10*time.Millisecond)
 
 	// Should send message.
 	m.invokeNackHandler(nack)
 
-	select {
-	case <-ackCh:
-		t.Fatalf("should not get an ack")
+	{
+		var sel2 int
+		dst.Select(theRealWorld(),
+			dst.OnRecv(ackCh, func(_ ackMessage, _ bool) { sel2 = 1 }),
+			dst.OnRecv(nackCh, func(_ struct{}, _ bool) { sel2 = 2 }),
+			dst.Default(func() { sel2 = 3 }),
+		)
+		switch sel2 {
+		case 1:
+			t.Fatalf("should not get an ack")
 
-	case <-nackCh:
-		// Good.
+		case 2:
+			// Good.
 
-	default:
-		t.Fatalf("message not sent")
+		case 3:
+			t.Fatalf("message not sent")
+		default:
+			panic("dstmigrate: no select case ran")
+		}
 	}
 
 	// Getting a nack doesn't reap the handler so that we can still forward
@@ -1290,31 +1312,44 @@ func TestMemberList_invokeAckHandler_Channel_Nack(t *testing.T) {
 	require.True(t, ackHandlerExists(t, m), "handler should not be reaped")
 
 	ack := ackResp{0, []byte{0, 0, 0}}
-	m.invokeAckHandler(ack, time.Now())
+	m.invokeAckHandler(ack, theRealWorld().Now())
 
-	select {
-	case v := <-ackCh:
-		if v.Complete != true {
-			t.Fatalf("Bad value")
+	{
+		var sel3 int
+		var sel3v1 ackMessage
+		dst.Select(theRealWorld(),
+			dst.OnRecv(ackCh, func(v ackMessage, _ bool) { sel3 = 1; sel3v1 = v }),
+			dst.OnRecv(nackCh, func(_ struct{}, _ bool) { sel3 = 2 }),
+			dst.Default(func() { sel3 = 3 }),
+		)
+		switch sel3 {
+		case 1:
+			v := sel3v1
+			if v.Complete != true {
+				t.Fatalf("Bad value")
+			}
+			if !bytes.Equal(v.Payload, ack.Payload) {
+				t.Fatalf("wrong payload. expected: %v; actual: %v", ack.Payload, v.Payload)
+			}
+
+		case 2:
+			t.Fatalf("should not get a nack")
+
+		case 3:
+			t.Fatalf("message not sent")
+		default:
+			panic("dstmigrate: no select case ran")
 		}
-		if !bytes.Equal(v.Payload, ack.Payload) {
-			t.Fatalf("wrong payload. expected: %v; actual: %v", ack.Payload, v.Payload)
-		}
-
-	case <-nackCh:
-		t.Fatalf("should not get a nack")
-
-	default:
-		t.Fatalf("message not sent")
 	}
 
 	require.False(t, ackHandlerExists(t, m), "non-reaped handler")
 }
 
 func TestMemberList_AliveNode_NewNode(t *testing.T) {
-	ch := make(chan NodeEvent, 1)
+	chRaw := make(chan NodeEvent, 1)
+	ch := dst.RecvOnly(chRaw)
 	m := GetMemberlist(t, func(c *Config) {
-		c.Events = &ChannelEventDelegate{ch}
+		c.Events = &ChannelEventDelegate{chRaw}
 	})
 	defer func() {
 		if err := m.Shutdown(); err != nil {
@@ -1323,7 +1358,7 @@ func TestMemberList_AliveNode_NewNode(t *testing.T) {
 	}()
 
 	a := alive{Node: "test", Addr: []byte{127, 0, 0, 1}, Incarnation: 1, Vsn: m.config.BuildVsnArray()}
-	m.aliveNode(&a, nil, false)
+	m.aliveNode(&a, dst.Chan[struct{}]{}, false)
 
 	if len(m.nodes) != 1 {
 		t.Fatalf("should add node")
@@ -1340,18 +1375,29 @@ func TestMemberList_AliveNode_NewNode(t *testing.T) {
 	if state.State != StateAlive {
 		t.Fatalf("bad state")
 	}
-	if time.Since(state.StateChange) > time.Second {
+	if theRealWorld().Since(state.StateChange) > time.Second {
 		t.Fatalf("bad change delta")
 	}
 
 	// Check for a join message
-	select {
-	case e := <-ch:
-		if e.Node.Name != "test" {
-			t.Fatalf("bad node name")
+	{
+		var sel4 int
+		var sel4v1 NodeEvent
+		dst.Select(theRealWorld(),
+			dst.OnRecv(ch, func(v NodeEvent, _ bool) { sel4 = 1; sel4v1 = v }),
+			dst.Default(func() { sel4 = 2 }),
+		)
+		switch sel4 {
+		case 1:
+			e := sel4v1
+			if e.Node.Name != "test" {
+				t.Fatalf("bad node name")
+			}
+		case 2:
+			t.Fatalf("no join message")
+		default:
+			panic("dstmigrate: no select case ran")
 		}
-	default:
-		t.Fatalf("no join message")
 	}
 
 	// Check a broad cast is queued
@@ -1361,9 +1407,10 @@ func TestMemberList_AliveNode_NewNode(t *testing.T) {
 }
 
 func TestMemberList_AliveNode_SuspectNode(t *testing.T) {
-	ch := make(chan NodeEvent, 1)
+	chRaw := make(chan NodeEvent, 1)
+	ch := dst.RecvOnly(chRaw)
 	ted := &toggledEventDelegate{
-		real: &ChannelEventDelegate{ch},
+		real: &ChannelEventDelegate{chRaw},
 	}
 	m := GetMemberlist(t, func(c *Config) {
 		c.Events = ted
@@ -1375,7 +1422,7 @@ func TestMemberList_AliveNode_SuspectNode(t *testing.T) {
 	}()
 
 	a := alive{Node: "test", Addr: []byte{127, 0, 0, 1}, Incarnation: 1, Vsn: m.config.BuildVsnArray()}
-	m.aliveNode(&a, nil, false)
+	m.aliveNode(&a, dst.Chan[struct{}]{}, false)
 
 	// Listen only after first join
 	ted.Toggle(true)
@@ -1386,27 +1433,36 @@ func TestMemberList_AliveNode_SuspectNode(t *testing.T) {
 	state.StateChange = state.StateChange.Add(-time.Hour)
 
 	// Old incarnation number, should not change
-	m.aliveNode(&a, nil, false)
+	m.aliveNode(&a, dst.Chan[struct{}]{}, false)
 	if state.State != StateSuspect {
 		t.Fatalf("update with old incarnation!")
 	}
 
 	// Should reset to alive now
 	a.Incarnation = 2
-	m.aliveNode(&a, nil, false)
+	m.aliveNode(&a, dst.Chan[struct{}]{}, false)
 	if state.State != StateAlive {
 		t.Fatalf("no update with new incarnation!")
 	}
 
-	if time.Since(state.StateChange) > time.Second {
+	if theRealWorld().Since(state.StateChange) > time.Second {
 		t.Fatalf("bad change delta")
 	}
 
 	// Check for a no join message
-	select {
-	case <-ch:
-		t.Fatalf("got bad join message")
-	default:
+	{
+		var sel5 int
+		dst.Select(theRealWorld(),
+			dst.OnRecv(ch, func(_ NodeEvent, _ bool) { sel5 = 1 }),
+			dst.Default(func() { sel5 = 2 }),
+		)
+		switch sel5 {
+		case 1:
+			t.Fatalf("got bad join message")
+		case 2:
+		default:
+			panic("dstmigrate: no select case ran")
+		}
 	}
 
 	// Check a broad cast is queued
@@ -1416,9 +1472,10 @@ func TestMemberList_AliveNode_SuspectNode(t *testing.T) {
 }
 
 func TestMemberList_AliveNode_Idempotent(t *testing.T) {
-	ch := make(chan NodeEvent, 1)
+	chRaw := make(chan NodeEvent, 1)
+	ch := dst.RecvOnly(chRaw)
 	ted := &toggledEventDelegate{
-		real: &ChannelEventDelegate{ch},
+		real: &ChannelEventDelegate{chRaw},
 	}
 	m := GetMemberlist(t, func(c *Config) {
 		c.Events = ted
@@ -1430,7 +1487,7 @@ func TestMemberList_AliveNode_Idempotent(t *testing.T) {
 	}()
 
 	a := alive{Node: "test", Addr: []byte{127, 0, 0, 1}, Incarnation: 1, Vsn: m.config.BuildVsnArray()}
-	m.aliveNode(&a, nil, false)
+	m.aliveNode(&a, dst.Chan[struct{}]{}, false)
 
 	// Listen only after first join
 	ted.Toggle(true)
@@ -1441,7 +1498,7 @@ func TestMemberList_AliveNode_Idempotent(t *testing.T) {
 
 	// Should reset to alive now
 	a.Incarnation = 2
-	m.aliveNode(&a, nil, false)
+	m.aliveNode(&a, dst.Chan[struct{}]{}, false)
 	if state.State != StateAlive {
 		t.Fatalf("non idempotent")
 	}
@@ -1451,10 +1508,19 @@ func TestMemberList_AliveNode_Idempotent(t *testing.T) {
 	}
 
 	// Check for a no join message
-	select {
-	case <-ch:
-		t.Fatalf("got bad join message")
-	default:
+	{
+		var sel6 int
+		dst.Select(theRealWorld(),
+			dst.OnRecv(ch, func(_ NodeEvent, _ bool) { sel6 = 1 }),
+			dst.Default(func() { sel6 = 2 }),
+		)
+		switch sel6 {
+		case 1:
+			t.Fatalf("got bad join message")
+		case 2:
+		default:
+			panic("dstmigrate: no select case ran")
+		}
 	}
 
 	// Check a broad cast is queued
@@ -1464,7 +1530,7 @@ func TestMemberList_AliveNode_Idempotent(t *testing.T) {
 }
 
 type toggledEventDelegate struct {
-	mu      sync.Mutex
+	mu      dst.Mutex
 	real    EventDelegate
 	enabled bool
 }
@@ -1508,9 +1574,10 @@ func (d *toggledEventDelegate) NotifyUpdate(n *Node) {
 
 // Serf Bug: GH-58, Meta data does not update
 func TestMemberList_AliveNode_ChangeMeta(t *testing.T) {
-	ch := make(chan NodeEvent, 1)
+	chRaw := make(chan NodeEvent, 1)
+	ch := dst.RecvOnly(chRaw)
 	ted := &toggledEventDelegate{
-		real: &ChannelEventDelegate{ch},
+		real: &ChannelEventDelegate{chRaw},
 	}
 
 	m := GetMemberlist(t, func(c *Config) {
@@ -1528,7 +1595,7 @@ func TestMemberList_AliveNode_ChangeMeta(t *testing.T) {
 		Meta:        []byte("val1"),
 		Incarnation: 1,
 		Vsn:         m.config.BuildVsnArray()}
-	m.aliveNode(&a, nil, false)
+	m.aliveNode(&a, dst.Chan[struct{}]{}, false)
 
 	// Listen only after first join
 	ted.Toggle(true)
@@ -1539,7 +1606,7 @@ func TestMemberList_AliveNode_ChangeMeta(t *testing.T) {
 	// Should reset to alive now
 	a.Incarnation = 2
 	a.Meta = []byte("val2")
-	m.aliveNode(&a, nil, false)
+	m.aliveNode(&a, dst.Chan[struct{}]{}, false)
 
 	// Check updates
 	if !bytes.Equal(state.Meta, a.Meta) {
@@ -1547,19 +1614,30 @@ func TestMemberList_AliveNode_ChangeMeta(t *testing.T) {
 	}
 
 	// Check for a NotifyUpdate
-	select {
-	case e := <-ch:
-		if e.Event != NodeUpdate {
-			t.Fatalf("bad event: %v", e)
+	{
+		var sel7 int
+		var sel7v1 NodeEvent
+		dst.Select(theRealWorld(),
+			dst.OnRecv(ch, func(v NodeEvent, _ bool) { sel7 = 1; sel7v1 = v }),
+			dst.Default(func() { sel7 = 2 }),
+		)
+		switch sel7 {
+		case 1:
+			e := sel7v1
+			if e.Event != NodeUpdate {
+				t.Fatalf("bad event: %v", e)
+			}
+			if !reflect.DeepEqual(*e.Node, state.Node) {
+				t.Fatalf("expected %v, got %v", *e.Node, state.Node)
+			}
+			if !bytes.Equal(e.Node.Meta, a.Meta) {
+				t.Fatalf("meta did not update")
+			}
+		case 2:
+			t.Fatalf("missing event!")
+		default:
+			panic("dstmigrate: no select case ran")
 		}
-		if !reflect.DeepEqual(*e.Node, state.Node) {
-			t.Fatalf("expected %v, got %v", *e.Node, state.Node)
-		}
-		if !bytes.Equal(e.Node.Meta, a.Meta) {
-			t.Fatalf("meta did not update")
-		}
-	default:
-		t.Fatalf("missing event!")
 	}
 
 }
@@ -1573,7 +1651,7 @@ func TestMemberList_AliveNode_Refute(t *testing.T) {
 	}()
 
 	a := alive{Node: m.config.Name, Addr: []byte{127, 0, 0, 1}, Incarnation: 1, Vsn: m.config.BuildVsnArray()}
-	m.aliveNode(&a, nil, true)
+	m.aliveNode(&a, dst.Chan[struct{}]{}, true)
 
 	// Clear queue
 	m.broadcasts.Reset()
@@ -1586,7 +1664,7 @@ func TestMemberList_AliveNode_Refute(t *testing.T) {
 		Meta:        []byte("foo"),
 		Vsn:         m.config.BuildVsnArray(),
 	}
-	m.aliveNode(&s, nil, false)
+	m.aliveNode(&s, dst.Chan[struct{}]{}, false)
 
 	state := m.nodeMap[m.config.Name]
 	if state.State != StateAlive {
@@ -1620,7 +1698,7 @@ func TestMemberList_AliveNode_Conflict(t *testing.T) {
 
 	nodeName := "test"
 	a := alive{Node: nodeName, Addr: []byte{127, 0, 0, 1}, Port: 8000, Incarnation: 1, Vsn: m.config.BuildVsnArray()}
-	m.aliveNode(&a, nil, true)
+	m.aliveNode(&a, dst.Chan[struct{}]{}, true)
 
 	// Clear queue
 	m.broadcasts.Reset()
@@ -1634,7 +1712,7 @@ func TestMemberList_AliveNode_Conflict(t *testing.T) {
 		Meta:        []byte("foo"),
 		Vsn:         m.config.BuildVsnArray(),
 	}
-	m.aliveNode(&s, nil, false)
+	m.aliveNode(&s, dst.Chan[struct{}]{}, false)
 
 	state := m.nodeMap[nodeName]
 	if state.State != StateAlive {
@@ -1665,7 +1743,7 @@ func TestMemberList_AliveNode_Conflict(t *testing.T) {
 		t.Fatalf("should be dead")
 	}
 
-	time.Sleep(m.config.DeadNodeReclaimTime)
+	theRealWorld().Sleep(m.config.DeadNodeReclaimTime)
 
 	// New alive node
 	s2 := alive{
@@ -1676,7 +1754,7 @@ func TestMemberList_AliveNode_Conflict(t *testing.T) {
 		Meta:        []byte("foo"),
 		Vsn:         m.config.BuildVsnArray(),
 	}
-	m.aliveNode(&s2, nil, false)
+	m.aliveNode(&s2, dst.Chan[struct{}]{}, false)
 
 	state = m.nodeMap[nodeName]
 	if state.State != StateAlive {
@@ -1720,7 +1798,7 @@ func TestMemberList_SuspectNode(t *testing.T) {
 	}()
 
 	a := alive{Node: "test", Addr: []byte{127, 0, 0, 1}, Incarnation: 1, Vsn: m.config.BuildVsnArray()}
-	m.aliveNode(&a, nil, false)
+	m.aliveNode(&a, dst.Chan[struct{}]{}, false)
 
 	m.changeNode("test", func(state *nodeState) {
 		state.StateChange = state.StateChange.Add(-time.Hour)
@@ -1734,7 +1812,7 @@ func TestMemberList_SuspectNode(t *testing.T) {
 	}
 
 	change := m.getNodeStateChange("test")
-	if time.Since(change) > time.Second {
+	if theRealWorld().Since(change) > time.Second {
 		t.Fatalf("bad change delta")
 	}
 
@@ -1749,14 +1827,14 @@ func TestMemberList_SuspectNode(t *testing.T) {
 	}
 
 	// Wait for the timeout
-	time.Sleep(10 * time.Millisecond)
+	theRealWorld().Sleep(10 * time.Millisecond)
 
 	if m.getNodeState("test") != StateDead {
 		t.Fatalf("Bad state")
 	}
 
 	newChange := m.getNodeStateChange("test")
-	if time.Since(newChange) > time.Second {
+	if theRealWorld().Since(newChange) > time.Second {
 		t.Fatalf("bad change delta")
 	}
 	if !newChange.After(change) {
@@ -1783,7 +1861,7 @@ func TestMemberList_SuspectNode_DoubleSuspect(t *testing.T) {
 	}()
 
 	a := alive{Node: "test", Addr: []byte{127, 0, 0, 1}, Incarnation: 1, Vsn: m.config.BuildVsnArray()}
-	m.aliveNode(&a, nil, false)
+	m.aliveNode(&a, dst.Chan[struct{}]{}, false)
 
 	state := m.nodeMap["test"]
 	state.StateChange = state.StateChange.Add(-time.Hour)
@@ -1796,7 +1874,7 @@ func TestMemberList_SuspectNode_DoubleSuspect(t *testing.T) {
 	}
 
 	change := state.StateChange
-	if time.Since(change) > time.Second {
+	if theRealWorld().Since(change) > time.Second {
 		t.Fatalf("bad change delta")
 	}
 
@@ -1826,7 +1904,7 @@ func TestMemberList_SuspectNode_OldSuspect(t *testing.T) {
 	}()
 
 	a := alive{Node: "test", Addr: []byte{127, 0, 0, 1}, Incarnation: 10, Vsn: m.config.BuildVsnArray()}
-	m.aliveNode(&a, nil, false)
+	m.aliveNode(&a, dst.Chan[struct{}]{}, false)
 
 	state := m.nodeMap["test"]
 	state.StateChange = state.StateChange.Add(-time.Hour)
@@ -1856,7 +1934,7 @@ func TestMemberList_SuspectNode_Refute(t *testing.T) {
 	}()
 
 	a := alive{Node: m.config.Name, Addr: []byte{127, 0, 0, 1}, Incarnation: 1, Vsn: m.config.BuildVsnArray()}
-	m.aliveNode(&a, nil, true)
+	m.aliveNode(&a, dst.Chan[struct{}]{}, true)
 
 	// Clear queue
 	m.broadcasts.Reset()
@@ -1906,10 +1984,11 @@ func TestMemberList_DeadNode_NoNode(t *testing.T) {
 }
 
 func TestMemberList_DeadNodeLeft(t *testing.T) {
-	ch := make(chan NodeEvent, 1)
+	chRaw := make(chan NodeEvent, 1)
+	ch := dst.RecvOnly(chRaw)
 
 	m := GetMemberlist(t, func(c *Config) {
-		c.Events = &ChannelEventDelegate{ch}
+		c.Events = &ChannelEventDelegate{chRaw}
 	})
 	defer func() {
 		if err := m.Shutdown(); err != nil {
@@ -1925,16 +2004,16 @@ func TestMemberList_DeadNodeLeft(t *testing.T) {
 		Incarnation: 1,
 		Vsn:         m.config.BuildVsnArray(),
 	}
-	m.aliveNode(&s1, nil, false)
+	m.aliveNode(&s1, dst.Chan[struct{}]{}, false)
 
 	// Read the join event
-	<-ch
+	ch.Recv()
 
 	d := dead{Node: nodeName, From: nodeName, Incarnation: 1}
 	m.deadNode(&d)
 
 	// Read the dead event
-	<-ch
+	ch.Recv()
 
 	state := m.nodeMap[nodeName]
 	if state.State != StateLeft {
@@ -1963,10 +2042,10 @@ func TestMemberList_DeadNodeLeft(t *testing.T) {
 		Meta:        []byte("foo"),
 		Vsn:         m.config.BuildVsnArray(),
 	}
-	m.aliveNode(&s2, nil, false)
+	m.aliveNode(&s2, dst.Chan[struct{}]{}, false)
 
 	// Read the join event
-	<-ch
+	ch.Recv()
 
 	state = m.nodeMap[nodeName]
 	if state.State != StateAlive {
@@ -1984,10 +2063,11 @@ func TestMemberList_DeadNodeLeft(t *testing.T) {
 }
 
 func TestMemberList_DeadNode(t *testing.T) {
-	ch := make(chan NodeEvent, 1)
+	chRaw := make(chan NodeEvent, 1)
+	ch := dst.RecvOnly(chRaw)
 
 	m := GetMemberlist(t, func(c *Config) {
-		c.Events = &ChannelEventDelegate{ch}
+		c.Events = &ChannelEventDelegate{chRaw}
 	})
 	defer func() {
 		if err := m.Shutdown(); err != nil {
@@ -1996,10 +2076,10 @@ func TestMemberList_DeadNode(t *testing.T) {
 	}()
 
 	a := alive{Node: "test", Addr: []byte{127, 0, 0, 1}, Incarnation: 1, Vsn: m.config.BuildVsnArray()}
-	m.aliveNode(&a, nil, false)
+	m.aliveNode(&a, dst.Chan[struct{}]{}, false)
 
 	// Read the join event
-	<-ch
+	ch.Recv()
 
 	state := m.nodeMap["test"]
 	state.StateChange = state.StateChange.Add(-time.Hour)
@@ -2012,17 +2092,28 @@ func TestMemberList_DeadNode(t *testing.T) {
 	}
 
 	change := state.StateChange
-	if time.Since(change) > time.Second {
+	if theRealWorld().Since(change) > time.Second {
 		t.Fatalf("bad change delta")
 	}
 
-	select {
-	case leave := <-ch:
-		if leave.Event != NodeLeave || leave.Node.Name != "test" {
-			t.Fatalf("bad node name")
+	{
+		var sel8 int
+		var sel8v1 NodeEvent
+		dst.Select(theRealWorld(),
+			dst.OnRecv(ch, func(v NodeEvent, _ bool) { sel8 = 1; sel8v1 = v }),
+			dst.Default(func() { sel8 = 2 }),
+		)
+		switch sel8 {
+		case 1:
+			leave := sel8v1
+			if leave.Event != NodeLeave || leave.Node.Name != "test" {
+				t.Fatalf("bad node name")
+			}
+		case 2:
+			t.Fatalf("no leave message")
+		default:
+			panic("dstmigrate: no select case ran")
 		}
-	default:
-		t.Fatalf("no leave message")
 	}
 
 	// Check a broad cast is queued
@@ -2037,7 +2128,8 @@ func TestMemberList_DeadNode(t *testing.T) {
 }
 
 func TestMemberList_DeadNode_Double(t *testing.T) {
-	ch := make(chan NodeEvent, 1)
+	chRaw := make(chan NodeEvent, 1)
+	ch := dst.RecvOnly(chRaw)
 	m := GetMemberlist(t, nil)
 	defer func() {
 		if err := m.Shutdown(); err != nil {
@@ -2046,7 +2138,7 @@ func TestMemberList_DeadNode_Double(t *testing.T) {
 	}()
 
 	a := alive{Node: "test", Addr: []byte{127, 0, 0, 1}, Incarnation: 1, Vsn: m.config.BuildVsnArray()}
-	m.aliveNode(&a, nil, false)
+	m.aliveNode(&a, dst.Chan[struct{}]{}, false)
 
 	state := m.nodeMap["test"]
 	state.StateChange = state.StateChange.Add(-time.Hour)
@@ -2058,16 +2150,25 @@ func TestMemberList_DeadNode_Double(t *testing.T) {
 	m.broadcasts.Reset()
 
 	// Notify after the first dead
-	m.config.Events = &ChannelEventDelegate{ch}
+	m.config.Events = &ChannelEventDelegate{chRaw}
 
 	// Should do nothing
 	d.Incarnation = 2
 	m.deadNode(&d)
 
-	select {
-	case <-ch:
-		t.Fatalf("should not get leave")
-	default:
+	{
+		var sel9 int
+		dst.Select(theRealWorld(),
+			dst.OnRecv(ch, func(_ NodeEvent, _ bool) { sel9 = 1 }),
+			dst.Default(func() { sel9 = 2 }),
+		)
+		switch sel9 {
+		case 1:
+			t.Fatalf("should not get leave")
+		case 2:
+		default:
+			panic("dstmigrate: no select case ran")
+		}
 	}
 
 	// Check a broad cast is queued
@@ -2085,7 +2186,7 @@ func TestMemberList_DeadNode_OldDead(t *testing.T) {
 	}()
 
 	a := alive{Node: "test", Addr: []byte{127, 0, 0, 1}, Incarnation: 10, Vsn: m.config.BuildVsnArray()}
-	m.aliveNode(&a, nil, false)
+	m.aliveNode(&a, dst.Chan[struct{}]{}, false)
 
 	state := m.nodeMap["test"]
 	state.StateChange = state.StateChange.Add(-time.Hour)
@@ -2107,13 +2208,13 @@ func TestMemberList_DeadNode_AliveReplay(t *testing.T) {
 	}()
 
 	a := alive{Node: "test", Addr: []byte{127, 0, 0, 1}, Incarnation: 10, Vsn: m.config.BuildVsnArray()}
-	m.aliveNode(&a, nil, false)
+	m.aliveNode(&a, dst.Chan[struct{}]{}, false)
 
 	d := dead{Node: "test", Incarnation: 10}
 	m.deadNode(&d)
 
 	// Replay alive at same incarnation
-	m.aliveNode(&a, nil, false)
+	m.aliveNode(&a, dst.Chan[struct{}]{}, false)
 
 	// Should remain dead
 	state, ok := m.nodeMap["test"]
@@ -2131,7 +2232,7 @@ func TestMemberList_DeadNode_Refute(t *testing.T) {
 	}()
 
 	a := alive{Node: m.config.Name, Addr: []byte{127, 0, 0, 1}, Incarnation: 1, Vsn: m.config.BuildVsnArray()}
-	m.aliveNode(&a, nil, true)
+	m.aliveNode(&a, dst.Chan[struct{}]{}, true)
 
 	// Clear queue
 	m.broadcasts.Reset()
@@ -2174,11 +2275,11 @@ func TestMemberList_MergeState(t *testing.T) {
 	}()
 
 	a1 := alive{Node: "test1", Addr: []byte{127, 0, 0, 1}, Incarnation: 1, Vsn: m.config.BuildVsnArray()}
-	m.aliveNode(&a1, nil, false)
+	m.aliveNode(&a1, dst.Chan[struct{}]{}, false)
 	a2 := alive{Node: "test2", Addr: []byte{127, 0, 0, 2}, Incarnation: 1, Vsn: m.config.BuildVsnArray()}
-	m.aliveNode(&a2, nil, false)
+	m.aliveNode(&a2, dst.Chan[struct{}]{}, false)
 	a3 := alive{Node: "test3", Addr: []byte{127, 0, 0, 3}, Incarnation: 1, Vsn: m.config.BuildVsnArray()}
-	m.aliveNode(&a3, nil, false)
+	m.aliveNode(&a3, dst.Chan[struct{}]{}, false)
 
 	s := suspect{Node: "test1", Incarnation: 1}
 	m.suspectNode(&s)
@@ -2211,8 +2312,9 @@ func TestMemberList_MergeState(t *testing.T) {
 	}
 
 	// Listen for changes
-	eventCh := make(chan NodeEvent, 1)
-	m.config.Events = &ChannelEventDelegate{eventCh}
+	eventChRaw := make(chan NodeEvent, 1)
+	eventCh := dst.RecvOnly(eventChRaw)
+	m.config.Events = &ChannelEventDelegate{eventChRaw}
 
 	// Merge remote state
 	m.mergeState(remote)
@@ -2239,24 +2341,47 @@ func TestMemberList_MergeState(t *testing.T) {
 	}
 
 	// Check the channels
-	select {
-	case e := <-eventCh:
-		if e.Event != NodeJoin || e.Node.Name != "test4" {
-			t.Fatalf("bad node %v", e)
+	{
+		var sel10 int
+		var sel10v1 NodeEvent
+		dst.Select(theRealWorld(),
+			dst.OnRecv(eventCh, func(v NodeEvent, _ bool) { sel10 = 1; sel10v1 = v }),
+			dst.Default(func() { sel10 = 2 }),
+		)
+		switch sel10 {
+		case 1:
+			e := sel10v1
+			if e.Event != NodeJoin || e.Node.Name != "test4" {
+				t.Fatalf("bad node %v", e)
+			}
+		case 2:
+			t.Fatalf("Expect join")
+		default:
+			panic("dstmigrate: no select case ran")
 		}
-	default:
-		t.Fatalf("Expect join")
 	}
 
-	select {
-	case e := <-eventCh:
-		t.Fatalf("Unexpect event: %v", e)
-	default:
+	{
+		var sel11 int
+		var sel11v1 NodeEvent
+		dst.Select(theRealWorld(),
+			dst.OnRecv(eventCh, func(v NodeEvent, _ bool) { sel11 = 1; sel11v1 = v }),
+			dst.Default(func() { sel11 = 2 }),
+		)
+		switch sel11 {
+		case 1:
+			e := sel11v1
+			t.Fatalf("Unexpect event: %v", e)
+		case 2:
+		default:
+			panic("dstmigrate: no select case ran")
+		}
 	}
 }
 
 func TestMemberlist_Gossip(t *testing.T) {
-	ch := make(chan NodeEvent, 3)
+	chRaw := make(chan NodeEvent, 3)
+	ch := dst.RecvOnly(chRaw)
 
 	addr1 := getBindAddr()
 	addr2 := getBindAddr()
@@ -2280,7 +2405,7 @@ func TestMemberlist_Gossip(t *testing.T) {
 
 	m2 := HostMemberlist(addr2.String(), t, func(c *Config) {
 		c.BindPort = bindPort
-		c.Events = &ChannelEventDelegate{ch}
+		c.Events = &ChannelEventDelegate{chRaw}
 		// Set the gossip interval fast enough to get a reasonable test,
 		// but slow enough to avoid "sendto: operation not permitted"
 		c.GossipInterval = 10 * time.Millisecond
@@ -2300,21 +2425,21 @@ func TestMemberlist_Gossip(t *testing.T) {
 	}()
 
 	a1 := alive{Node: addr1.String(), Addr: ip1, Port: uint16(bindPort), Incarnation: 1, Vsn: m1.config.BuildVsnArray()}
-	m1.aliveNode(&a1, nil, true)
+	m1.aliveNode(&a1, dst.Chan[struct{}]{}, true)
 	a2 := alive{Node: addr2.String(), Addr: ip2, Port: uint16(bindPort), Incarnation: 1, Vsn: m2.config.BuildVsnArray()}
-	m1.aliveNode(&a2, nil, false)
+	m1.aliveNode(&a2, dst.Chan[struct{}]{}, false)
 	a3 := alive{Node: addr3.String(), Addr: ip3, Port: uint16(bindPort), Incarnation: 1, Vsn: m3.config.BuildVsnArray()}
-	m1.aliveNode(&a3, nil, false)
+	m1.aliveNode(&a3, dst.Chan[struct{}]{}, false)
 
 	// Gossip should send all this to m2. Retry a few times because it's UDP and
 	// timing and stuff makes this flaky without.
 	retry(t, 15, 250*time.Millisecond, func(failf func(string, ...any)) {
 		m1.gossip()
 
-		time.Sleep(3 * time.Millisecond)
+		theRealWorld().Sleep(3 * time.Millisecond)
 
-		if len(ch) < 3 {
-			failf("expected 3 messages from gossip but only got %d", len(ch))
+		if ch.Len() < 3 {
+			failf("expected 3 messages from gossip but only got %d", ch.Len())
 		}
 	})
 }
@@ -2339,12 +2464,13 @@ func retry(t *testing.T, n int, w time.Duration, fn func(func(string, ...any))) 
 		if try == n {
 			t.Fatalf(failFormat, failArgs...)
 		}
-		time.Sleep(w)
+		theRealWorld().Sleep(w)
 	}
 }
 
 func TestMemberlist_GossipToDead(t *testing.T) {
-	ch := make(chan NodeEvent, 2)
+	chRaw := make(chan NodeEvent, 2)
+	ch := dst.RecvOnly(chRaw)
 
 	addr1 := getBindAddr()
 	addr2 := getBindAddr()
@@ -2365,7 +2491,7 @@ func TestMemberlist_GossipToDead(t *testing.T) {
 
 	m2 := HostMemberlist(addr2.String(), t, func(c *Config) {
 		c.BindPort = bindPort
-		c.Events = &ChannelEventDelegate{ch}
+		c.Events = &ChannelEventDelegate{chRaw}
 	})
 
 	defer func() {
@@ -2375,30 +2501,39 @@ func TestMemberlist_GossipToDead(t *testing.T) {
 	}()
 
 	a1 := alive{Node: addr1.String(), Addr: ip1, Port: uint16(bindPort), Incarnation: 1, Vsn: m1.config.BuildVsnArray()}
-	m1.aliveNode(&a1, nil, true)
+	m1.aliveNode(&a1, dst.Chan[struct{}]{}, true)
 	a2 := alive{Node: addr2.String(), Addr: ip2, Port: uint16(bindPort), Incarnation: 1, Vsn: m2.config.BuildVsnArray()}
-	m1.aliveNode(&a2, nil, false)
+	m1.aliveNode(&a2, dst.Chan[struct{}]{}, false)
 
 	// Shouldn't send anything to m2 here, node has been dead for 2x the GossipToTheDeadTime
 	m1.nodeMap[addr2.String()].State = StateDead
-	m1.nodeMap[addr2.String()].StateChange = time.Now().Add(-200 * time.Millisecond)
+	m1.nodeMap[addr2.String()].StateChange = theRealWorld().Now().Add(-200 * time.Millisecond)
 	m1.gossip()
 
-	select {
-	case <-ch:
-		t.Fatalf("shouldn't get gossip")
-	case <-time.After(50 * time.Millisecond):
+	{
+		var sel12 int
+		dst.Select(theRealWorld(),
+			dst.OnRecv(ch, func(_ NodeEvent, _ bool) { sel12 = 1 }),
+			dst.OnRecv(theRealWorld().After(50*time.Millisecond), func(_ time.Time, _ bool) { sel12 = 2 }),
+		)
+		switch sel12 {
+		case 1:
+			t.Fatalf("shouldn't get gossip")
+		case 2:
+		default:
+			panic("dstmigrate: no select case ran")
+		}
 	}
 
 	// Should gossip to m2 because its state has changed within GossipToTheDeadTime
-	m1.nodeMap[addr2.String()].StateChange = time.Now().Add(-20 * time.Millisecond)
+	m1.nodeMap[addr2.String()].StateChange = theRealWorld().Now().Add(-20 * time.Millisecond)
 
 	retry(t, 5, 10*time.Millisecond, func(failf func(string, ...any)) {
 		m1.gossip()
 
-		time.Sleep(3 * time.Millisecond)
+		theRealWorld().Sleep(3 * time.Millisecond)
 
-		if len(ch) < 2 {
+		if ch.Len() < 2 {
 			failf("expected 2 messages from gossip")
 		}
 	})
@@ -2445,7 +2580,8 @@ func TestMemberlist_PushPull(t *testing.T) {
 
 	sink := registerInMemorySink(t)
 
-	ch := make(chan NodeEvent, 3)
+	chRaw := make(chan NodeEvent, 3)
+	ch := dst.RecvOnly(chRaw)
 
 	m1 := HostMemberlist(addr1.String(), t, func(c *Config) {
 		c.GossipInterval = 10 * time.Second
@@ -2462,7 +2598,7 @@ func TestMemberlist_PushPull(t *testing.T) {
 	m2 := HostMemberlist(addr2.String(), t, func(c *Config) {
 		c.BindPort = bindPort
 		c.GossipInterval = 10 * time.Second
-		c.Events = &ChannelEventDelegate{ch}
+		c.Events = &ChannelEventDelegate{chRaw}
 	})
 	defer func() {
 		if err := m2.Shutdown(); err != nil {
@@ -2471,18 +2607,18 @@ func TestMemberlist_PushPull(t *testing.T) {
 	}()
 
 	a1 := alive{Node: addr1.String(), Addr: ip1, Port: uint16(bindPort), Incarnation: 1, Vsn: m1.config.BuildVsnArray()}
-	m1.aliveNode(&a1, nil, true)
+	m1.aliveNode(&a1, dst.Chan[struct{}]{}, true)
 	a2 := alive{Node: addr2.String(), Addr: ip2, Port: uint16(bindPort), Incarnation: 1, Vsn: m2.config.BuildVsnArray()}
-	m1.aliveNode(&a2, nil, false)
+	m1.aliveNode(&a2, dst.Chan[struct{}]{}, false)
 
 	// Gossip should send all this to m2. It's UDP though so retry a few times
 	retry(t, 10, 50*time.Millisecond, func(failf func(string, ...any)) {
 		m1.pushPull()
 
 		// Wait longer for metrics to be emitted after pushPull completes
-		time.Sleep(20 * time.Millisecond)
+		theRealWorld().Sleep(20 * time.Millisecond)
 
-		if len(ch) < 2 {
+		if ch.Len() < 2 {
 			failf("expected 2 messages from pushPull")
 		}
 

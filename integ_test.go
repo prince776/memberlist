@@ -9,6 +9,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/prince776/go-dst-kit/dst"
 )
 
 // CheckInteg will skip a test if integration testing is not enabled.
@@ -32,7 +34,8 @@ func TestMemberlist_Integ(t *testing.T) {
 	var members []*Memberlist
 
 	secret := []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
-	eventCh := make(chan NodeEvent, num)
+	eventChRaw := make(chan NodeEvent, num)
+	eventCh := dst.RecvOnly(eventChRaw)
 
 	addr := "127.0.0.1"
 	for i := range num {
@@ -48,7 +51,7 @@ func TestMemberlist_Integ(t *testing.T) {
 		c.Logger = log.New(os.Stderr, c.Name, log.LstdFlags)
 
 		if i == 0 {
-			c.Events = &ChannelEventDelegate{eventCh}
+			c.Events = &ChannelEventDelegate{eventChRaw}
 		}
 
 		m, err := Create(c)
@@ -73,18 +76,29 @@ func TestMemberlist_Integ(t *testing.T) {
 	}
 
 	// Wait and print debug info
-	breakTimer := time.After(250 * time.Millisecond)
+	breakTimer := theRealWorld().After(250 * time.Millisecond)
 WAIT:
 	for {
-		select {
-		case e := <-eventCh:
-			if e.Event == NodeJoin {
-				t.Logf("[DEBUG] Node join: %v (%d)", *e.Node, members[0].NumMembers())
-			} else {
-				t.Logf("[DEBUG] Node leave: %v (%d)", *e.Node, members[0].NumMembers())
+		{
+			var sel1 int
+			var sel1v1 NodeEvent
+			dst.Select(theRealWorld(),
+				dst.OnRecv(eventCh, func(v NodeEvent, _ bool) { sel1 = 1; sel1v1 = v }),
+				dst.OnRecv(breakTimer, func(_ time.Time, _ bool) { sel1 = 2 }),
+			)
+			switch sel1 {
+			case 1:
+				e := sel1v1
+				if e.Event == NodeJoin {
+					t.Logf("[DEBUG] Node join: %v (%d)", *e.Node, members[0].NumMembers())
+				} else {
+					t.Logf("[DEBUG] Node leave: %v (%d)", *e.Node, members[0].NumMembers())
+				}
+			case 2:
+				break WAIT
+			default:
+				panic("dstmigrate: no select case ran")
 			}
-		case <-breakTimer:
-			break WAIT
 		}
 	}
 

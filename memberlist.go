@@ -26,7 +26,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -34,6 +33,7 @@ import (
 	"github.com/hashicorp/go-multierror"
 	"github.com/hashicorp/go-sockaddr"
 	"github.com/miekg/dns"
+	"github.com/prince776/go-dst-kit/dst"
 )
 
 var errNodeNamesAreRequired = errors.New("memberlist: node names are required by configuration but one was not provided")
@@ -44,38 +44,42 @@ type Memberlist struct {
 	numNodes    atomic.Uint32 // Number of known nodes (estimate)
 	pushPullReq atomic.Uint32 // Number of push/pull requests
 
-	advertiseLock sync.RWMutex
+	advertiseLock dst.RWMutex
 	advertiseAddr net.IP
 	advertisePort uint16
 
 	config         *Config
 	shutdown       atomic.Uint32 // Used as an atomic boolean value
-	shutdownCh     chan struct{}
+	shutdownCh     dst.Chan[struct{}]
 	leave          atomic.Int32 // Used as an atomic boolean value
-	leaveBroadcast chan struct{}
+	leaveBroadcast dst.Chan[struct{}]
 
-	shutdownLock sync.Mutex // Serializes calls to Shutdown
-	leaveLock    sync.Mutex // Serializes calls to Leave
+	shutdownLock dst.Mutex // Serializes calls to Shutdown
+	leaveLock    dst.Mutex // Serializes calls to Leave
 
 	transport NodeAwareTransport
+	packetCh  dst.Chan[*Packet]  // the transport's, as World channels
+	streamCh  dst.Chan[net.Conn] // (see WorldTransport)
 
-	handoffCh            chan struct{}
+	w *dst.World // the World memberlist runs in (Config.World)
+
+	handoffCh            dst.Chan[struct{}]
 	highPriorityMsgQueue *list.List
 	lowPriorityMsgQueue  *list.List
-	msgQueueLock         sync.Mutex
+	msgQueueLock         dst.Mutex
 
-	nodeLock   sync.RWMutex
+	nodeLock   dst.RWMutex
 	nodes      []*nodeState          // Known nodes
 	nodeMap    map[string]*nodeState // Maps Node.Name -> NodeState
 	nodeTimers map[string]*suspicion // Maps Node.Name -> suspicion timer
 	awareness  *awareness
 
-	tickerLock sync.Mutex
-	tickers    []*time.Ticker
-	stopTick   chan struct{}
+	tickerLock dst.Mutex
+	tickers    []*dst.Ticker
+	stopTick   dst.Chan[struct{}]
 	probeIndex int
 
-	ackLock     sync.Mutex
+	ackLock     dst.Mutex
 	ackHandlers map[uint32]*ackHandler
 
 	broadcasts *TransmitLimitedQueue
@@ -98,6 +102,10 @@ func (conf *Config) BuildVsnArray() []uint8 {
 // newMemberlist creates the network listeners.
 // Does not schedule execution of background maintenance.
 func newMemberlist(conf *Config) (*Memberlist, error) {
+	w := conf.World
+	if w == nil {
+		w = theRealWorld()
+	}
 	if conf.ProtocolVersion < ProtocolVersionMin {
 		return nil, fmt.Errorf("protocol version '%d' too low. Must be in range: [%d, %d]",
 			conf.ProtocolVersion, ProtocolVersionMin, ProtocolVersionMax)
@@ -146,6 +154,7 @@ func newMemberlist(conf *Config) (*Memberlist, error) {
 			BindPort:     conf.BindPort,
 			Logger:       logger,
 			MetricLabels: conf.MetricLabels,
+			World:        w,
 		}
 
 		// See comment below for details about the retry in here.
@@ -206,12 +215,16 @@ func newMemberlist(conf *Config) (*Memberlist, error) {
 		}
 	}
 
+	packetCh, streamCh := transportChans(transport)
 	m := &Memberlist{
+		w:                    w,
+		packetCh:             packetCh,
+		streamCh:             streamCh,
 		config:               conf,
-		shutdownCh:           make(chan struct{}),
-		leaveBroadcast:       make(chan struct{}, 1),
+		shutdownCh:           dst.MakeChan[struct{}](w, 0),
+		leaveBroadcast:       dst.MakeChan[struct{}](w, 1),
 		transport:            nodeAwareTransport,
-		handoffCh:            make(chan struct{}, 1),
+		handoffCh:            dst.MakeChan[struct{}](w, 1),
 		highPriorityMsgQueue: list.New(),
 		lowPriorityMsgQueue:  list.New(),
 		nodeMap:              make(map[string]*nodeState),
@@ -233,10 +246,10 @@ func newMemberlist(conf *Config) (*Memberlist, error) {
 		return nil, err
 	}
 
-	go m.streamListen()
-	go m.packetListen()
-	go m.packetHandler()
-	go m.checkBroadcastQueueDepth()
+	w.Go(func() { m.streamListen() })
+	w.Go(func() { m.packetListen() })
+	w.Go(func() { m.packetHandler() })
+	w.Go(func() { m.checkBroadcastQueueDepth() })
 	return m, nil
 }
 
@@ -469,7 +482,7 @@ func (m *Memberlist) setAlive() error {
 		Meta:        meta,
 		Vsn:         m.config.BuildVsnArray(),
 	}
-	m.aliveNode(&a, nil, true)
+	m.aliveNode(&a, dst.Chan[struct{}]{}, true)
 
 	return nil
 }
@@ -534,19 +547,28 @@ func (m *Memberlist) UpdateNode(timeout time.Duration) error {
 		Meta:        meta,
 		Vsn:         m.config.BuildVsnArray(),
 	}
-	notifyCh := make(chan struct{})
+	notifyCh := dst.MakeChan[struct{}](m.world(), 0)
 	m.aliveNode(&a, notifyCh, true)
 
 	// Wait for the broadcast or a timeout
 	if m.anyAlive() {
-		var timeoutCh <-chan time.Time
+		var timeoutCh dst.Chan[time.Time]
 		if timeout > 0 {
-			timeoutCh = time.After(timeout)
+			timeoutCh = m.world().After(timeout)
 		}
-		select {
-		case <-notifyCh:
-		case <-timeoutCh:
-			return fmt.Errorf("timeout waiting for update broadcast")
+		{
+			var sel1 int
+			dst.Select(m.world(),
+				dst.OnRecv(notifyCh, func(_ struct{}, _ bool) { sel1 = 1 }),
+				dst.OnRecv(timeoutCh, func(_ time.Time, _ bool) { sel1 = 2 }),
+			)
+			switch sel1 {
+			case 1:
+			case 2:
+				return fmt.Errorf("timeout waiting for update broadcast")
+			default:
+				panic("dstmigrate: no select case ran")
+			}
 		}
 	}
 	return nil
@@ -680,14 +702,23 @@ func (m *Memberlist) Leave(timeout time.Duration) error {
 
 		// Block until the broadcast goes out
 		if m.anyAlive() {
-			var timeoutCh <-chan time.Time
+			var timeoutCh dst.Chan[time.Time]
 			if timeout > 0 {
-				timeoutCh = time.After(timeout)
+				timeoutCh = m.world().After(timeout)
 			}
-			select {
-			case <-m.leaveBroadcast:
-			case <-timeoutCh:
-				return fmt.Errorf("timeout waiting for leave broadcast")
+			{
+				var sel2 int
+				dst.Select(m.world(),
+					dst.OnRecv(m.leaveBroadcast, func(_ struct{}, _ bool) { sel2 = 1 }),
+					dst.OnRecv(timeoutCh, func(_ time.Time, _ bool) { sel2 = 2 }),
+				)
+				switch sel2 {
+				case 1:
+				case 2:
+					return fmt.Errorf("timeout waiting for leave broadcast")
+				default:
+					panic("dstmigrate: no select case ran")
+				}
 			}
 		}
 	}
@@ -747,7 +778,7 @@ func (m *Memberlist) Shutdown() error {
 
 	// Now tear down everything else.
 	m.shutdown.Store(1)
-	close(m.shutdownCh)
+	m.shutdownCh.Close()
 	m.deschedule()
 	return nil
 }
@@ -788,12 +819,30 @@ func (m *Memberlist) changeNode(addr string, f func(*nodeState)) {
 // to see if it is too large
 func (m *Memberlist) checkBroadcastQueueDepth() {
 	for {
-		select {
-		case <-time.After(m.config.QueueCheckInterval):
-			numq := m.broadcasts.NumQueued()
-			metrics.AddSampleWithLabels([]string{"memberlist", "queue", "broadcasts"}, float32(numq), m.metricLabels)
-		case <-m.shutdownCh:
-			return
+		{
+			var sel3 int
+			dst.Select(m.world(),
+				dst.OnRecv(m.world().After(m.config.QueueCheckInterval), func(_ time.Time, _ bool) { sel3 = 1 }),
+				dst.OnRecv(m.shutdownCh, func(_ struct{}, _ bool) { sel3 = 2 }),
+			)
+			switch sel3 {
+			case 1:
+				numq := m.broadcasts.NumQueued()
+				metrics.AddSampleWithLabels([]string{"memberlist", "queue", "broadcasts"}, float32(numq), m.metricLabels)
+			case 2:
+				return
+			default:
+				panic("dstmigrate: no select case ran")
+			}
 		}
 	}
+}
+
+// world is the World memberlist runs in: Config.World, else the real one
+// (also for a Memberlist made as a literal, as some tests do).
+func (m *Memberlist) world() *dst.World {
+	if m.w != nil {
+		return m.w
+	}
+	return theRealWorld()
 }

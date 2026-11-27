@@ -7,12 +7,16 @@ import (
 	"math"
 	"sync/atomic"
 	"time"
+
+	"github.com/prince776/go-dst-kit/dst"
 )
 
 // suspicion manages the suspect timer for a node and provides an interface
 // to accelerate the timeout as we get more independent confirmations that
 // a node is suspect.
 type suspicion struct {
+	w *dst.World
+
 	// n is the number of independent confirmations we've seen. This must
 	// be updated using atomic instructions to prevent contention with the
 	// timer callback.
@@ -34,7 +38,7 @@ type suspicion struct {
 	start time.Time
 
 	// timer is the underlying timer that implements the timeout.
-	timer *time.Timer
+	timer *dst.Timer
 
 	// f is the function to call when the timer expires. We hold on to this
 	// because there are cases where we call it directly.
@@ -50,8 +54,9 @@ type suspicion struct {
 // excluded from confirmations since we might get our own suspicion message
 // gossiped back to us. The minimum time will be used if no confirmations are
 // called for (k <= 0).
-func newSuspicion(from string, k int, min time.Duration, max time.Duration, fn func(int)) *suspicion {
+func newSuspicion(w *dst.World, from string, k int, min time.Duration, max time.Duration, fn func(int)) *suspicion {
 	s := &suspicion{
+		w:             w,
 		k:             int32(k),
 		min:           min,
 		max:           max,
@@ -73,12 +78,12 @@ func newSuspicion(from string, k int, min time.Duration, max time.Duration, fn f
 	if k < 1 {
 		timeout = min
 	}
-	s.timer = time.AfterFunc(timeout, s.timeoutFn)
+	s.timer = w.AfterFunc(timeout, s.timeoutFn)
 
 	// Capture the start time right after starting the timer above so
 	// we should always err on the side of a little longer timeout if
 	// there's any preemption that separates this and the step above.
-	s.start = time.Now()
+	s.start = w.Now()
 	return s
 }
 
@@ -120,13 +125,13 @@ func (s *suspicion) Confirm(from string) bool {
 	// stop the timer then we will call the timeout function directly from
 	// here.
 	n := s.n.Add(1)
-	elapsed := time.Since(s.start)
+	elapsed := s.w.Since(s.start)
 	remaining := remainingSuspicionTime(n, s.k, elapsed, s.min, s.max)
 	if s.timer.Stop() {
 		if remaining > 0 {
 			s.timer.Reset(remaining)
 		} else {
-			go s.timeoutFn()
+			s.w.Go(func() { s.timeoutFn() })
 		}
 	}
 	return true

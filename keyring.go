@@ -6,7 +6,8 @@ package memberlist
 import (
 	"bytes"
 	"fmt"
-	"sync"
+
+	"github.com/prince776/go-dst-kit/dst"
 )
 
 type Keyring struct {
@@ -17,7 +18,7 @@ type Keyring struct {
 	keys [][]byte
 
 	// The keyring lock is used while performing IO operations on the keyring.
-	l sync.Mutex
+	l dst.Mutex
 }
 
 // Init allocates substructures

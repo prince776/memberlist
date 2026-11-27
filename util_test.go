@@ -58,7 +58,7 @@ func TestEncodeDecode(t *testing.T) {
 func TestRandomOffset(t *testing.T) {
 	vals := make(map[int]struct{})
 	for range 100 {
-		offset := randomOffset(2 << 30)
+		offset := randomOffset(theRealWorld(), 2<<30)
 		if _, ok := vals[offset]; ok {
 			t.Fatalf("got collision")
 		}
@@ -67,7 +67,7 @@ func TestRandomOffset(t *testing.T) {
 }
 
 func TestRandomOffset_Zero(t *testing.T) {
-	offset := randomOffset(0)
+	offset := randomOffset(theRealWorld(), 0)
 	if offset != 0 {
 		t.Fatalf("bad offset")
 	}
@@ -139,7 +139,7 @@ func TestShuffleNodes(t *testing.T) {
 		t.Fatalf("should match")
 	}
 
-	shuffleNodes(nodes)
+	shuffleNodes(theRealWorld(), nodes)
 
 	if reflect.DeepEqual(nodes, orig) {
 		t.Fatalf("should not match")
@@ -169,47 +169,47 @@ func TestMoveDeadNodes(t *testing.T) {
 	nodes := []*nodeState{
 		&nodeState{
 			State:       StateDead,
-			StateChange: time.Now().Add(-20 * time.Second),
+			StateChange: theRealWorld().Now().Add(-20 * time.Second),
 		},
 		&nodeState{
 			State:       StateAlive,
-			StateChange: time.Now().Add(-20 * time.Second),
+			StateChange: theRealWorld().Now().Add(-20 * time.Second),
 		},
 		// This dead node should not be moved, as its state changed
 		// less than the specified GossipToTheDead time ago
 		&nodeState{
 			State:       StateDead,
-			StateChange: time.Now().Add(-10 * time.Second),
+			StateChange: theRealWorld().Now().Add(-10 * time.Second),
 		},
 		// This left node should not be moved, as its state changed
 		// less than the specified GossipToTheDead time ago
 		&nodeState{
 			State:       StateLeft,
-			StateChange: time.Now().Add(-10 * time.Second),
+			StateChange: theRealWorld().Now().Add(-10 * time.Second),
 		},
 		&nodeState{
 			State:       StateLeft,
-			StateChange: time.Now().Add(-20 * time.Second),
+			StateChange: theRealWorld().Now().Add(-20 * time.Second),
 		},
 		&nodeState{
 			State:       StateAlive,
-			StateChange: time.Now().Add(-20 * time.Second),
+			StateChange: theRealWorld().Now().Add(-20 * time.Second),
 		},
 		&nodeState{
 			State:       StateDead,
-			StateChange: time.Now().Add(-20 * time.Second),
+			StateChange: theRealWorld().Now().Add(-20 * time.Second),
 		},
 		&nodeState{
 			State:       StateAlive,
-			StateChange: time.Now().Add(-20 * time.Second),
+			StateChange: theRealWorld().Now().Add(-20 * time.Second),
 		},
 		&nodeState{
 			State:       StateLeft,
-			StateChange: time.Now().Add(-20 * time.Second),
+			StateChange: theRealWorld().Now().Add(-20 * time.Second),
 		},
 	}
 
-	idx := moveDeadNodes(nodes, (15 * time.Second))
+	idx := moveDeadNodes(theRealWorld(), nodes, (15 * time.Second))
 	if idx != 5 {
 		t.Fatalf("bad index")
 	}
@@ -267,9 +267,9 @@ func TestKRandomNodes(t *testing.T) {
 		return false
 	}
 
-	s1 := kRandomNodes(3, nodes, filterFunc)
-	s2 := kRandomNodes(3, nodes, filterFunc)
-	s3 := kRandomNodes(3, nodes, filterFunc)
+	s1 := kRandomNodes(theRealWorld(), 3, nodes, filterFunc)
+	s2 := kRandomNodes(theRealWorld(), 3, nodes, filterFunc)
+	s3 := kRandomNodes(theRealWorld(), 3, nodes, filterFunc)
 
 	if reflect.DeepEqual(s1, s2) {
 		t.Fatalf("unexpected equal")
@@ -297,7 +297,7 @@ func TestKRandomNodes(t *testing.T) {
 
 	// make sure we test the very-small path
 	nodes = nodes[:8]
-	s4 := kRandomNodes(3, nodes, filterFunc)
+	s4 := kRandomNodes(theRealWorld(), 3, nodes, filterFunc)
 	if len(s4) != 2 {
 		t.Fatalf("expected 2 nodes")
 	}

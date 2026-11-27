@@ -5,9 +5,9 @@ package memberlist
 
 import (
 	"math"
-	"sync"
 
 	"github.com/google/btree"
+	"github.com/prince776/go-dst-kit/dst"
 )
 
 // TransmitLimitedQueue is used to queue messages to broadcast to
@@ -24,7 +24,7 @@ type TransmitLimitedQueue struct {
 	// number of retransmissions attempted.
 	RetransmitMult int
 
-	mu    sync.Mutex
+	mu    dst.Mutex
 	tq    *btree.BTree // stores *limitedBroadcast as btree.Item
 	tm    map[string]*limitedBroadcast
 	idGen int64

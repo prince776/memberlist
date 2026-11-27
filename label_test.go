@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prince776/go-dst-kit/dst"
 	"github.com/stretchr/testify/require"
 )
 
@@ -174,17 +175,17 @@ func TestAddLabelHeaderToStream(t *testing.T) {
 		}()
 
 		var (
-			dataCh = make(chan []byte, 1)
-			errCh  = make(chan error, 1)
+			dataCh = dst.MakeChan[[]byte](theRealWorld(), 1)
+			errCh  = dst.MakeChan[error](theRealWorld(), 1)
 		)
-		go func() {
+		theRealWorld().Go(func() {
 			var buf bytes.Buffer
 			_, err := io.Copy(&buf, server)
 			if err != nil {
-				errCh <- err
+				errCh.Send(err)
 			}
-			dataCh <- buf.Bytes()
-		}()
+			dataCh.Send(buf.Bytes())
+		})
 
 		err := AddLabelHeaderToStream(client, tc.label)
 		if tc.expectErr != "" {
@@ -201,11 +202,24 @@ func TestAddLabelHeaderToStream(t *testing.T) {
 		expect = append(expect, tc.expectData...)
 		expect = append(expect, suffixData...)
 
-		select {
-		case err := <-errCh:
-			require.NoError(t, err)
-		case got := <-dataCh:
-			require.Equal(t, expect, got)
+		{
+			var sel1 int
+			var sel1v1 error
+			var sel1v2 []byte
+			dst.Select(theRealWorld(),
+				dst.OnRecv(errCh, func(v error, _ bool) { sel1 = 1; sel1v1 = v }),
+				dst.OnRecv(dataCh, func(v []byte, _ bool) { sel1 = 2; sel1v2 = v }),
+			)
+			switch sel1 {
+			case 1:
+				err := sel1v1
+				require.NoError(t, err)
+			case 2:
+				got := sel1v2
+				require.Equal(t, expect, got)
+			default:
+				panic("dstmigrate: no select case ran")
+			}
 		}
 	}
 
@@ -255,15 +269,15 @@ func TestRemoveLabelHeaderFromStream(t *testing.T) {
 		}()
 
 		var (
-			errCh = make(chan error, 1)
+			errCh = dst.MakeChan[error](theRealWorld(), 1)
 		)
-		go func() {
+		theRealWorld().Go(func() {
 			_, err := server.Write(tc.buf)
 			if err != nil {
-				errCh <- err
+				errCh.Send(err)
 			}
 			_ = server.Close()
-		}()
+		})
 
 		newConn, gotLabel, err := RemoveLabelHeaderFromStream(client)
 		if tc.expectErr != "" {

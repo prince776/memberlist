@@ -5,8 +5,9 @@ package memberlist
 
 import (
 	"bytes"
-	"sync"
 	"testing"
+
+	"github.com/prince776/go-dst-kit/dst"
 )
 
 var TestKeys [][]byte = [][]byte{
@@ -163,22 +164,23 @@ func TestKeyring_AddConcurrentKeys(t *testing.T) {
 		t.Fatalf("err :%s", err)
 	}
 
-	var wg sync.WaitGroup
-	errs := make(chan error)
+	var wg dst.WaitGroup
+	errs := dst.MakeChan[error](theRealWorld(), 0)
 	wg.Add(2)
-	go func() {
+	theRealWorld().Go(func() {
 		defer wg.Done()
-		errs <- keyring.AddKey(TestKeys[1])
-	}()
-	go func() {
-		defer wg.Done()
-		errs <- keyring.AddKey(TestKeys[2])
-	}()
+		errs.Send(keyring.AddKey(TestKeys[1]))
+	})
 
-	if err := <-errs; err != nil {
+	theRealWorld().Go(func() {
+		defer wg.Done()
+		errs.Send(keyring.AddKey(TestKeys[2]))
+	})
+
+	if err, _ := errs.Recv(); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-errs; err != nil {
+	if err, _ := errs.Recv(); err != nil {
 		t.Fatal(err)
 	}
 	wg.Wait()

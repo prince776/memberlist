@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/go-msgpack/v2/codec"
+	"github.com/prince776/go-dst-kit/dst"
 	"github.com/stretchr/testify/require"
 )
 
@@ -67,14 +68,23 @@ func TestHandleCompoundPing(t *testing.T) {
 	}
 
 	// Wait for responses
-	doneCh := make(chan struct{}, 1)
-	go func() {
-		select {
-		case <-doneCh:
-		case <-time.After(2 * time.Second):
-			panic("timeout")
+	doneCh := dst.MakeChan[struct{}](theRealWorld(), 1)
+	theRealWorld().Go(func() {
+		{
+			var sel1 int
+			dst.Select(theRealWorld(),
+				dst.OnRecv(doneCh, func(_ struct{}, _ bool) { sel1 = 1 }),
+				dst.OnRecv(theRealWorld().After(2*time.Second), func(_ time.Time, _ bool) { sel1 = 2 }),
+			)
+			switch sel1 {
+			case 1:
+			case 2:
+				panic("timeout")
+			default:
+				panic("dstmigrate: no select case ran")
+			}
 		}
-	}()
+	})
 
 	for range 3 {
 		in := make([]byte, 1500)
@@ -99,7 +109,7 @@ func TestHandleCompoundPing(t *testing.T) {
 		}
 	}
 
-	doneCh <- struct{}{}
+	doneCh.Send(struct{}{})
 }
 
 func TestHandlePing(t *testing.T) {
@@ -141,14 +151,23 @@ func TestHandlePing(t *testing.T) {
 	}
 
 	// Wait for response
-	doneCh := make(chan struct{}, 1)
-	go func() {
-		select {
-		case <-doneCh:
-		case <-time.After(2 * time.Second):
-			panic("timeout")
+	doneCh := dst.MakeChan[struct{}](theRealWorld(), 1)
+	theRealWorld().Go(func() {
+		{
+			var sel2 int
+			dst.Select(theRealWorld(),
+				dst.OnRecv(doneCh, func(_ struct{}, _ bool) { sel2 = 1 }),
+				dst.OnRecv(theRealWorld().After(2*time.Second), func(_ time.Time, _ bool) { sel2 = 2 }),
+			)
+			switch sel2 {
+			case 1:
+			case 2:
+				panic("timeout")
+			default:
+				panic("dstmigrate: no select case ran")
+			}
 		}
-	}()
+	})
 
 	in := make([]byte, 1500)
 	n, _, err := udp.ReadFrom(in)
@@ -171,7 +190,7 @@ func TestHandlePing(t *testing.T) {
 		t.Fatalf("bad sequence no")
 	}
 
-	doneCh <- struct{}{}
+	doneCh.Send(struct{}{})
 }
 
 func TestHandlePing_WrongNode(t *testing.T) {
@@ -214,7 +233,7 @@ func TestHandlePing_WrongNode(t *testing.T) {
 	}
 
 	// Wait for response
-	_ = udp.SetDeadline(time.Now().Add(50 * time.Millisecond))
+	_ = udp.SetDeadline(theRealWorld().Now().Add(50 * time.Millisecond))
 	in := make([]byte, 1500)
 	_, _, err = udp.ReadFrom(in)
 
@@ -266,14 +285,23 @@ func TestHandleIndirectPing(t *testing.T) {
 	}
 
 	// Wait for response
-	doneCh := make(chan struct{}, 1)
-	go func() {
-		select {
-		case <-doneCh:
-		case <-time.After(2 * time.Second):
-			panic("timeout")
+	doneCh := dst.MakeChan[struct{}](theRealWorld(), 1)
+	theRealWorld().Go(func() {
+		{
+			var sel3 int
+			dst.Select(theRealWorld(),
+				dst.OnRecv(doneCh, func(_ struct{}, _ bool) { sel3 = 1 }),
+				dst.OnRecv(theRealWorld().After(2*time.Second), func(_ time.Time, _ bool) { sel3 = 2 }),
+			)
+			switch sel3 {
+			case 1:
+			case 2:
+				panic("timeout")
+			default:
+				panic("dstmigrate: no select case ran")
+			}
 		}
-	}()
+	})
 
 	in := make([]byte, 1500)
 	n, _, err := udp.ReadFrom(in)
@@ -296,7 +324,7 @@ func TestHandleIndirectPing(t *testing.T) {
 		t.Fatalf("bad sequence no")
 	}
 
-	doneCh <- struct{}{}
+	doneCh.Send(struct{}{})
 }
 
 func TestTCPPing(t *testing.T) {
@@ -331,12 +359,12 @@ func TestTCPPing(t *testing.T) {
 
 	// Do a normal round trip.
 	pingOut := ping{SeqNo: 23, Node: "mongo"}
-	pingErrCh := make(chan error, 1)
-	go func() {
-		_ = tcp.SetDeadline(time.Now().Add(pingTimeMax))
+	pingErrCh := dst.MakeChan[error](theRealWorld(), 1)
+	theRealWorld().Go(func() {
+		_ = tcp.SetDeadline(theRealWorld().Now().Add(pingTimeMax))
 		conn, err := tcp.AcceptTCP()
 		if err != nil {
-			pingErrCh <- fmt.Errorf("failed to connect: %s", err)
+			pingErrCh.Send(fmt.Errorf("failed to connect: %s", err))
 			return
 		}
 		defer func() {
@@ -345,46 +373,47 @@ func TestTCPPing(t *testing.T) {
 
 		msgType, _, dec, err := m.readStream(conn, "")
 		if err != nil {
-			pingErrCh <- fmt.Errorf("failed to read ping: %s", err)
+			pingErrCh.Send(fmt.Errorf("failed to read ping: %s", err))
 			return
 		}
 
 		if msgType != pingMsg {
-			pingErrCh <- fmt.Errorf("expecting ping, got message type (%d)", msgType)
+			pingErrCh.Send(fmt.Errorf("expecting ping, got message type (%d)", msgType))
 			return
 		}
 
 		var pingIn ping
 		if err := dec.Decode(&pingIn); err != nil {
-			pingErrCh <- fmt.Errorf("failed to decode ping: %s", err)
+			pingErrCh.Send(fmt.Errorf("failed to decode ping: %s", err))
 			return
 		}
 
 		if pingIn.SeqNo != pingOut.SeqNo {
-			pingErrCh <- fmt.Errorf("sequence number isn't correct (%d) vs (%d)", pingIn.SeqNo, pingOut.SeqNo)
+			pingErrCh.Send(fmt.Errorf("sequence number isn't correct (%d) vs (%d)", pingIn.SeqNo, pingOut.SeqNo))
 			return
 		}
 
 		if pingIn.Node != pingOut.Node {
-			pingErrCh <- fmt.Errorf("node name isn't correct (%s) vs (%s)", pingIn.Node, pingOut.Node)
+			pingErrCh.Send(fmt.Errorf("node name isn't correct (%s) vs (%s)", pingIn.Node, pingOut.Node))
 			return
 		}
 
 		ack := ackResp{pingIn.SeqNo, nil}
 		out, err := encode(ackRespMsg, &ack, m.config.MsgpackUseNewTimeFormat)
 		if err != nil {
-			pingErrCh <- fmt.Errorf("failed to encode ack: %s", err)
+			pingErrCh.Send(fmt.Errorf("failed to encode ack: %s", err))
 			return
 		}
 
 		err = m.rawSendMsgStream(conn, out.Bytes(), "")
 		if err != nil {
-			pingErrCh <- fmt.Errorf("failed to send ack: %s", err)
+			pingErrCh.Send(fmt.Errorf("failed to send ack: %s", err))
 			return
 		}
-		pingErrCh <- nil
-	}()
-	deadline := time.Now().Add(pingTimeout)
+		pingErrCh.Send(nil)
+	})
+
+	deadline := theRealWorld().Now().Add(pingTimeout)
 	didContact, err := m.sendPingAndWaitForAck(tcpAddr2, pingOut, deadline)
 	if err != nil {
 		t.Fatalf("error trying to ping: %s", err)
@@ -392,16 +421,16 @@ func TestTCPPing(t *testing.T) {
 	if !didContact {
 		t.Fatalf("expected successful ping")
 	}
-	if err = <-pingErrCh; err != nil {
+	if err, _ = pingErrCh.Recv(); err != nil {
 		t.Fatal(err)
 	}
 
 	// Make sure a mis-matched sequence number is caught.
-	go func() {
-		_ = tcp.SetDeadline(time.Now().Add(pingTimeMax))
+	theRealWorld().Go(func() {
+		_ = tcp.SetDeadline(theRealWorld().Now().Add(pingTimeMax))
 		conn, err := tcp.AcceptTCP()
 		if err != nil {
-			pingErrCh <- fmt.Errorf("failed to connect: %s", err)
+			pingErrCh.Send(fmt.Errorf("failed to connect: %s", err))
 			return
 		}
 		defer func() {
@@ -410,31 +439,32 @@ func TestTCPPing(t *testing.T) {
 
 		_, _, dec, err := m.readStream(conn, "")
 		if err != nil {
-			pingErrCh <- fmt.Errorf("failed to read ping: %s", err)
+			pingErrCh.Send(fmt.Errorf("failed to read ping: %s", err))
 			return
 		}
 
 		var pingIn ping
 		if err := dec.Decode(&pingIn); err != nil {
-			pingErrCh <- fmt.Errorf("failed to decode ping: %s", err)
+			pingErrCh.Send(fmt.Errorf("failed to decode ping: %s", err))
 			return
 		}
 
 		ack := ackResp{pingIn.SeqNo + 1, nil}
 		out, err := encode(ackRespMsg, &ack, m.config.MsgpackUseNewTimeFormat)
 		if err != nil {
-			pingErrCh <- fmt.Errorf("failed to encode ack: %s", err)
+			pingErrCh.Send(fmt.Errorf("failed to encode ack: %s", err))
 			return
 		}
 
 		err = m.rawSendMsgStream(conn, out.Bytes(), "")
 		if err != nil {
-			pingErrCh <- fmt.Errorf("failed to send ack: %s", err)
+			pingErrCh.Send(fmt.Errorf("failed to send ack: %s", err))
 			return
 		}
-		pingErrCh <- nil
-	}()
-	deadline = time.Now().Add(pingTimeout)
+		pingErrCh.Send(nil)
+	})
+
+	deadline = theRealWorld().Now().Add(pingTimeout)
 	didContact, err = m.sendPingAndWaitForAck(tcpAddr2, pingOut, deadline)
 	if err == nil || !strings.Contains(err.Error(), "sequence number") {
 		t.Fatalf("expected an error from mis-matched sequence number")
@@ -442,16 +472,16 @@ func TestTCPPing(t *testing.T) {
 	if didContact {
 		t.Fatalf("expected failed ping")
 	}
-	if err = <-pingErrCh; err != nil {
+	if err, _ = pingErrCh.Recv(); err != nil {
 		t.Fatal(err)
 	}
 
 	// Make sure an unexpected message type is handled gracefully.
-	go func() {
-		_ = tcp.SetDeadline(time.Now().Add(pingTimeMax))
+	theRealWorld().Go(func() {
+		_ = tcp.SetDeadline(theRealWorld().Now().Add(pingTimeMax))
 		conn, err := tcp.AcceptTCP()
 		if err != nil {
-			pingErrCh <- fmt.Errorf("failed to connect: %s", err)
+			pingErrCh.Send(fmt.Errorf("failed to connect: %s", err))
 			return
 		}
 		defer func() {
@@ -460,25 +490,26 @@ func TestTCPPing(t *testing.T) {
 
 		_, _, _, err = m.readStream(conn, "")
 		if err != nil {
-			pingErrCh <- fmt.Errorf("failed to read ping: %s", err)
+			pingErrCh.Send(fmt.Errorf("failed to read ping: %s", err))
 			return
 		}
 
 		bogus := indirectPingReq{}
 		out, err := encode(indirectPingMsg, &bogus, m.config.MsgpackUseNewTimeFormat)
 		if err != nil {
-			pingErrCh <- fmt.Errorf("failed to encode bogus msg: %s", err)
+			pingErrCh.Send(fmt.Errorf("failed to encode bogus msg: %s", err))
 			return
 		}
 
 		err = m.rawSendMsgStream(conn, out.Bytes(), "")
 		if err != nil {
-			pingErrCh <- fmt.Errorf("failed to send bogus msg: %s", err)
+			pingErrCh.Send(fmt.Errorf("failed to send bogus msg: %s", err))
 			return
 		}
-		pingErrCh <- nil
-	}()
-	deadline = time.Now().Add(pingTimeout)
+		pingErrCh.Send(nil)
+	})
+
+	deadline = theRealWorld().Now().Add(pingTimeout)
 	didContact, err = m.sendPingAndWaitForAck(tcpAddr2, pingOut, deadline)
 	if err == nil || !strings.Contains(err.Error(), "unexpected msgType") {
 		t.Fatalf("expected an error from bogus message")
@@ -486,17 +517,17 @@ func TestTCPPing(t *testing.T) {
 	if didContact {
 		t.Fatalf("expected failed ping")
 	}
-	if err = <-pingErrCh; err != nil {
+	if err, _ = pingErrCh.Recv(); err != nil {
 		t.Fatal(err)
 	}
 
 	// Make sure failed I/O respects the deadline. In this case we try the
 	// common case of the receiving node being totally down.
 	_ = tcp.Close()
-	deadline = time.Now().Add(pingTimeout)
-	startPing := time.Now()
+	deadline = theRealWorld().Now().Add(pingTimeout)
+	startPing := theRealWorld().Now()
 	didContact, err = m.sendPingAndWaitForAck(tcpAddr2, pingOut, deadline)
-	pingTime := time.Since(startPing)
+	pingTime := theRealWorld().Since(startPing)
 	if err != nil {
 		t.Fatalf("expected no error during ping on closed socket, got: %s", err)
 	}
@@ -524,7 +555,7 @@ func TestTCPPushPull(t *testing.T) {
 		},
 		Incarnation: 0,
 		State:       StateSuspect,
-		StateChange: time.Now().Add(-1 * time.Second),
+		StateChange: theRealWorld().Now().Add(-1 * time.Second),
 	})
 
 	addr := net.JoinHostPort(m.config.BindAddr, strconv.Itoa(m.config.BindPort))
@@ -693,14 +724,23 @@ func TestSendMsg_Piggyback(t *testing.T) {
 	}
 
 	// Wait for response
-	doneCh := make(chan struct{}, 1)
-	go func() {
-		select {
-		case <-doneCh:
-		case <-time.After(2 * time.Second):
-			panic("timeout")
+	doneCh := dst.MakeChan[struct{}](theRealWorld(), 1)
+	theRealWorld().Go(func() {
+		{
+			var sel4 int
+			dst.Select(theRealWorld(),
+				dst.OnRecv(doneCh, func(_ struct{}, _ bool) { sel4 = 1 }),
+				dst.OnRecv(theRealWorld().After(2*time.Second), func(_ time.Time, _ bool) { sel4 = 2 }),
+			)
+			switch sel4 {
+			case 1:
+			case 2:
+				panic("timeout")
+			default:
+				panic("dstmigrate: no select case ran")
+			}
 		}
-	}()
+	})
 
 	in := make([]byte, 1500)
 	n, _, err := udp.ReadFrom(in)
@@ -744,7 +784,7 @@ func TestSendMsg_Piggyback(t *testing.T) {
 		t.Fatalf("bad mesg")
 	}
 
-	doneCh <- struct{}{}
+	doneCh.Send(struct{}{})
 }
 
 func TestEncryptDecryptState(t *testing.T) {
@@ -907,7 +947,7 @@ func TestIngestPacket_CRC(t *testing.T) {
 	logs := &bytes.Buffer{}
 	logger := log.New(logs, "", 0)
 	m.logger = logger
-	m.ingestPacket(in, udp.LocalAddr(), time.Now())
+	m.ingestPacket(in, udp.LocalAddr(), theRealWorld().Now())
 
 	if !strings.Contains(logs.String(), "invalid checksum") {
 		t.Fatalf("bad: %s", logs.String())
@@ -941,7 +981,7 @@ func TestIngestPacket_ExportedFunc_EmptyMessage(t *testing.T) {
 		IngestPacket(conn net.Conn, addr net.Addr, now time.Time, shouldClose bool) error
 	}
 
-	err := m.transport.(ingestionAwareTransport).IngestPacket(emptyConn, udp.LocalAddr(), time.Now(), true)
+	err := m.transport.(ingestionAwareTransport).IngestPacket(emptyConn, udp.LocalAddr(), theRealWorld().Now(), true)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "packet too short")
 }
@@ -1013,7 +1053,7 @@ func TestHandleCommand(t *testing.T) {
 	m := Memberlist{
 		logger: log.New(&buf, "", 0),
 	}
-	m.handleCommand(nil, &net.TCPAddr{Port: 12345}, time.Now())
+	m.handleCommand(nil, &net.TCPAddr{Port: 12345}, theRealWorld().Now())
 	require.Contains(t, buf.String(), "missing message type byte")
 }
 
@@ -1125,19 +1165,19 @@ func TestHandleConn_NilConnAfterRemoveLabelHeaderFromStream(t *testing.T) {
 	}()
 
 	errConn := &errorReadNetConn{
-		closed: make(chan struct{}),
+		closed: dst.MakeChan[struct{}](theRealWorld(), 0),
 	}
 	if err := t1.IngestStream(errConn); err != nil {
 		t.Fatal(err)
 	}
 
 	// The connection must be successfully closed
-	<-errConn.closed
+	errConn.closed.Recv()
 }
 
 type errorReadNetConn struct {
 	net.Conn
-	closed chan struct{}
+	closed dst.Chan[struct{}]
 }
 
 func (c *errorReadNetConn) LocalAddr() net.Addr {
@@ -1157,6 +1197,6 @@ func (c *errorReadNetConn) Read(b []byte) (n int, err error) {
 }
 
 func (c *errorReadNetConn) Close() error {
-	close(c.closed)
+	c.closed.Close()
 	return nil
 }

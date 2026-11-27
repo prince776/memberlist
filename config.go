@@ -5,6 +5,7 @@ package memberlist
 
 import (
 	"fmt"
+	"github.com/prince776/go-dst-kit/dst"
 	"io"
 	"log"
 	"net"
@@ -19,6 +20,12 @@ import (
 type Config struct {
 	// The name of this node. This must be unique in the cluster.
 	Name string
+
+	// World is the go-dst-kit World memberlist runs in: its goroutines,
+	// timers, clock, locks, randomness and, through the default
+	// NetTransport, its network. Nil is the real World (production).
+	// A simulated World runs a whole cluster deterministically in tests.
+	World *dst.World
 
 	// Transport is a hook for providing custom code to communicate with
 	// other nodes. If this is left nil, then memberlist will by default

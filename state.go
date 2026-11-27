@@ -7,13 +7,13 @@ import (
 	"bytes"
 	"fmt"
 	"math"
-	"math/rand/v2"
 	"net"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	metrics "github.com/hashicorp/go-metrics"
+	"github.com/prince776/go-dst-kit/dst"
 )
 
 type NodeStateType int
@@ -103,7 +103,7 @@ func (n *nodeState) DeadOrLeft() bool {
 type ackHandler struct {
 	ackFn  func([]byte, time.Time)
 	nackFn func()
-	timer  *time.Timer
+	timer  *dst.Timer
 }
 
 // NoPingResponseError is used to indicate a 'ping' packet was
@@ -131,24 +131,34 @@ func (m *Memberlist) schedule() {
 
 	// Create the stop tick channel, a blocking channel. We close this
 	// when we should stop the tickers.
-	stopCh := make(chan struct{})
+	stopCh := dst.MakeChan[struct{}](m.world(), 0)
 
 	// Create a new probeTicker
 	if m.config.ProbeInterval > 0 {
-		t := time.NewTicker(m.config.ProbeInterval)
-		go m.triggerFunc(m.config.ProbeInterval, t.C, stopCh, m.probe)
+		t := m.world().NewTicker(m.config.ProbeInterval)
+		{
+			goArg3 := m.config.ProbeInterval
+			goArg4 := t.C
+			goArg5 := m.probe
+			m.world().Go(func() { m.triggerFunc(goArg3, goArg4, stopCh, goArg5) })
+		}
 		m.tickers = append(m.tickers, t)
 	}
 
 	// Create a push pull ticker if needed
 	if m.config.PushPullInterval > 0 {
-		go m.pushPullTrigger(stopCh)
+		m.world().Go(func() { m.pushPullTrigger(stopCh) })
 	}
 
 	// Create a gossip ticker if needed
 	if m.config.GossipInterval > 0 && m.config.GossipNodes > 0 {
-		t := time.NewTicker(m.config.GossipInterval)
-		go m.triggerFunc(m.config.GossipInterval, t.C, stopCh, m.gossip)
+		t := m.world().NewTicker(m.config.GossipInterval)
+		{
+			goArg6 := m.config.GossipInterval
+			goArg7 := t.C
+			goArg8 := m.gossip
+			m.world().Go(func() { m.triggerFunc(goArg6, goArg7, stopCh, goArg8) })
+		}
 		m.tickers = append(m.tickers, t)
 	}
 
@@ -161,20 +171,38 @@ func (m *Memberlist) schedule() {
 
 // triggerFunc is used to trigger a function call each time a
 // message is received until a stop tick arrives.
-func (m *Memberlist) triggerFunc(stagger time.Duration, C <-chan time.Time, stop <-chan struct{}, f func()) {
+func (m *Memberlist) triggerFunc(stagger time.Duration, C dst.Chan[time.Time], stop dst.Chan[struct{}], f func()) {
 	// Use a random stagger to avoid synchronizing.
-	randStagger := rand.N(stagger)
-	select {
-	case <-time.After(randStagger):
-	case <-stop:
-		return
+	randStagger := time.Duration(m.world().Rand().Int64N(int64(stagger)))
+	{
+		var sel1 int
+		dst.Select(m.world(),
+			dst.OnRecv(m.world().After(randStagger), func(_ time.Time, _ bool) { sel1 = 1 }),
+			dst.OnRecv(stop, func(_ struct{}, _ bool) { sel1 = 2 }),
+		)
+		switch sel1 {
+		case 1:
+		case 2:
+			return
+		default:
+			panic("dstmigrate: no select case ran")
+		}
 	}
 	for {
-		select {
-		case <-C:
-			f()
-		case <-stop:
-			return
+		{
+			var sel2 int
+			dst.Select(m.world(),
+				dst.OnRecv(C, func(_ time.Time, _ bool) { sel2 = 1 }),
+				dst.OnRecv(stop, func(_ struct{}, _ bool) { sel2 = 2 }),
+			)
+			switch sel2 {
+			case 1:
+				f()
+			case 2:
+				return
+			default:
+				panic("dstmigrate: no select case ran")
+			}
 		}
 	}
 }
@@ -183,25 +211,43 @@ func (m *Memberlist) triggerFunc(stagger time.Duration, C <-chan time.Time, stop
 // a stop tick arrives. We don't use triggerFunc since the push/pull
 // timer is dynamically scaled based on cluster size to avoid network
 // saturation
-func (m *Memberlist) pushPullTrigger(stop <-chan struct{}) {
+func (m *Memberlist) pushPullTrigger(stop dst.Chan[struct{}]) {
 	interval := m.config.PushPullInterval
 
 	// Use a random stagger to avoid synchronizing.
-	randStagger := rand.N(interval)
-	select {
-	case <-time.After(randStagger):
-	case <-stop:
-		return
+	randStagger := time.Duration(m.world().Rand().Int64N(int64(interval)))
+	{
+		var sel3 int
+		dst.Select(m.world(),
+			dst.OnRecv(m.world().After(randStagger), func(_ time.Time, _ bool) { sel3 = 1 }),
+			dst.OnRecv(stop, func(_ struct{}, _ bool) { sel3 = 2 }),
+		)
+		switch sel3 {
+		case 1:
+		case 2:
+			return
+		default:
+			panic("dstmigrate: no select case ran")
+		}
 	}
 
 	// Tick using a dynamic timer
 	for {
 		tickTime := pushPullScale(interval, m.estNumNodes())
-		select {
-		case <-time.After(tickTime):
-			m.pushPull()
-		case <-stop:
-			return
+		{
+			var sel4 int
+			dst.Select(m.world(),
+				dst.OnRecv(m.world().After(tickTime), func(_ time.Time, _ bool) { sel4 = 1 }),
+				dst.OnRecv(stop, func(_ struct{}, _ bool) { sel4 = 2 }),
+			)
+			switch sel4 {
+			case 1:
+				m.pushPull()
+			case 2:
+				return
+			default:
+				panic("dstmigrate: no select case ran")
+			}
 		}
 	}
 }
@@ -218,7 +264,7 @@ func (m *Memberlist) deschedule() {
 	}
 
 	// Close the stop channel so all the ticker listeners stop.
-	close(m.stopTick)
+	m.stopTick.Close()
 
 	// Explicitly stop all the tickers themselves so they don't take
 	// up any more resources, and get rid of the list.
@@ -303,7 +349,7 @@ func failedRemote(err error) bool {
 
 // probeNode handles a single round of failure checking on a node.
 func (m *Memberlist) probeNode(node *nodeState) {
-	defer metrics.MeasureSinceWithLabels([]string{"memberlist", "probeNode"}, time.Now(), m.metricLabels)
+	defer metrics.MeasureSinceWithLabels([]string{"memberlist", "probeNode"}, m.world().Now(), m.metricLabels)
 
 	// We use our health awareness to scale the overall probe interval, so we
 	// slow down if we detect problems. The ticker that calls us can handle
@@ -322,8 +368,8 @@ func (m *Memberlist) probeNode(node *nodeState) {
 		SourcePort: selfPort,
 		SourceNode: m.config.Name,
 	}
-	ackCh := make(chan ackMessage, m.config.IndirectChecks+1)
-	nackCh := make(chan struct{}, m.config.IndirectChecks+1)
+	ackCh := dst.MakeChan[ackMessage](m.world(), m.config.IndirectChecks+1)
+	nackCh := dst.MakeChan[struct{}](m.world(), m.config.IndirectChecks+1)
 	m.setProbeChannels(ping.SeqNo, ackCh, nackCh, probeInterval)
 
 	// Mark the sent time here, which should be after any pre-processing but
@@ -331,7 +377,7 @@ func (m *Memberlist) probeNode(node *nodeState) {
 	// a bit, but it's the best we can do. We had originally put this right
 	// after the I/O, but that would sometimes give negative RTT measurements
 	// which was not desirable.
-	sent := time.Now()
+	sent := m.world().Now()
 
 	// Send a ping to the node. If this node looks like it's suspect or dead,
 	// also tack on a suspect message so that it has a chance to refute as
@@ -388,35 +434,46 @@ func (m *Memberlist) probeNode(node *nodeState) {
 	awarenessDelta = -1
 
 	// Wait for response or round-trip-time.
-	select {
-	case v := <-ackCh:
-		if v.Complete {
-			if m.config.Ping != nil {
-				rtt := v.Timestamp.Sub(sent)
-				m.config.Ping.NotifyPingComplete(&node.Node, rtt, v.Payload)
+	{
+		var sel5 int
+		var sel5v1 ackMessage
+		dst.Select(m.world(),
+			dst.OnRecv(ackCh, func(v ackMessage, _ bool) { sel5 = 1; sel5v1 = v }),
+			dst.OnRecv(m.world().After(m.config.ProbeTimeout), func(_ time.Time, _ bool) { sel5 = 2 }),
+		)
+		switch sel5 {
+		case 1:
+			v := sel5v1
+			if v.Complete {
+				if m.config.Ping != nil {
+					rtt := v.Timestamp.Sub(sent)
+					m.config.Ping.NotifyPingComplete(&node.Node, rtt, v.Payload)
+				}
+				return
 			}
-			return
-		}
 
-		// As an edge case, if we get a timeout, we need to re-enqueue it
-		// here to break out of the select below.
-		if !v.Complete {
-			ackCh <- v
+			// As an edge case, if we get a timeout, we need to re-enqueue it
+			// here to break out of the select below.
+			if !v.Complete {
+				ackCh.Send(v)
+			}
+		case 2:
+			// Note that we don't scale this timeout based on awareness and
+			// the health score. That's because we don't really expect waiting
+			// longer to help get UDP through. Since health does extend the
+			// probe interval it will give the TCP fallback more time, which
+			// is more active in dealing with lost packets, and it gives more
+			// time to wait for indirect acks/nacks.
+			m.logger.Printf("[DEBUG] memberlist: Failed UDP ping: %s (timeout reached)", node.Name)
+		default:
+			panic("dstmigrate: no select case ran")
 		}
-	case <-time.After(m.config.ProbeTimeout):
-		// Note that we don't scale this timeout based on awareness and
-		// the health score. That's because we don't really expect waiting
-		// longer to help get UDP through. Since health does extend the
-		// probe interval it will give the TCP fallback more time, which
-		// is more active in dealing with lost packets, and it gives more
-		// time to wait for indirect acks/nacks.
-		m.logger.Printf("[DEBUG] memberlist: Failed UDP ping: %s (timeout reached)", node.Name)
 	}
 
 HANDLE_REMOTE_FAILURE:
 	// Get some random live nodes.
 	m.nodeLock.RLock()
-	kNodes := kRandomNodes(m.config.IndirectChecks, m.nodes, func(n *nodeState) bool {
+	kNodes := kRandomNodes(m.world(), m.config.IndirectChecks, m.nodes, func(n *nodeState) bool {
 		return n.Name == m.config.Name ||
 			n.Name == node.Name ||
 			n.State != StateAlive
@@ -457,13 +514,13 @@ HANDLE_REMOTE_FAILURE:
 	// member who understands version 3 of the protocol, regardless of
 	// which protocol version we are speaking. That's why we've included a
 	// config option to turn this off if desired.
-	fallbackCh := make(chan bool, 1)
+	fallbackCh := dst.MakeChan[bool](m.world(), 1)
 
 	disableTcpPings := m.config.DisableTcpPings ||
 		(m.config.DisableTcpPingsForNode != nil && m.config.DisableTcpPingsForNode(node.Name))
 	if (!disableTcpPings) && (node.PMax >= 3) {
-		go func() {
-			defer close(fallbackCh)
+		m.world().Go(func() {
+			defer fallbackCh.Close()
 			didContact, err := m.sendPingAndWaitForAck(node.FullAddress(), ping, deadline)
 			if err != nil {
 				var to string
@@ -472,18 +529,19 @@ HANDLE_REMOTE_FAILURE:
 				}
 				m.logger.Printf("[ERR] memberlist: Failed fallback TCP ping: %s%s", to, err)
 			} else {
-				fallbackCh <- didContact
+				fallbackCh.Send(didContact)
 			}
-		}()
+		})
+
 	} else {
-		close(fallbackCh)
+		fallbackCh.Close()
 	}
 
 	// Wait for the acks or timeout. Note that we don't check the fallback
 	// channel here because we want to issue a warning below if that's the
 	// *only* way we hear back from the peer, so we have to let this time
 	// out first to allow the normal UDP-based acks to come in.
-	v := <-ackCh
+	v, _ := ackCh.Recv()
 	if v.Complete {
 		return
 	}
@@ -491,7 +549,7 @@ HANDLE_REMOTE_FAILURE:
 	// Finally, poll the fallback channel. The timeouts are set such that
 	// the channel will have something or be closed without having to wait
 	// any additional time here.
-	for didContact := range fallbackCh {
+	for didContact := range fallbackCh.All() {
 		if didContact {
 			m.logger.Printf("[WARN] memberlist: Was able to connect to %s over TCP but UDP probes failed, network may be misconfigured", node.Name)
 			return
@@ -507,7 +565,7 @@ HANDLE_REMOTE_FAILURE:
 	// with ourselves.
 	awarenessDelta = 0
 	if expectedNacks > 0 {
-		if nackCount := len(nackCh); nackCount < expectedNacks {
+		if nackCount := nackCh.Len(); nackCount < expectedNacks {
 			awarenessDelta += (expectedNacks - nackCount)
 		}
 	} else {
@@ -531,8 +589,8 @@ func (m *Memberlist) Ping(node string, addr net.Addr) (time.Duration, error) {
 		SourcePort: selfPort,
 		SourceNode: m.config.Name,
 	}
-	ackCh := make(chan ackMessage, m.config.IndirectChecks+1)
-	m.setProbeChannels(ping.SeqNo, ackCh, nil, m.config.ProbeInterval)
+	ackCh := dst.MakeChan[ackMessage](m.world(), m.config.IndirectChecks+1)
+	m.setProbeChannels(ping.SeqNo, ackCh, dst.Chan[struct{}]{}, m.config.ProbeInterval)
 
 	a := Address{Addr: addr.String(), Name: node}
 
@@ -544,16 +602,27 @@ func (m *Memberlist) Ping(node string, addr net.Addr) (time.Duration, error) {
 	// Mark the sent time here, which should be after any pre-processing and
 	// system calls to do the actual send. This probably under-reports a bit,
 	// but it's the best we can do.
-	sent := time.Now()
+	sent := m.world().Now()
 
 	// Wait for response or timeout.
-	select {
-	case v := <-ackCh:
-		if v.Complete {
-			return v.Timestamp.Sub(sent), nil
+	{
+		var sel6 int
+		var sel6v1 ackMessage
+		dst.Select(m.world(),
+			dst.OnRecv(ackCh, func(v ackMessage, _ bool) { sel6 = 1; sel6v1 = v }),
+			dst.OnRecv(m.world().After(m.config.ProbeTimeout), func(_ time.Time, _ bool) { sel6 = 2 }),
+		)
+		switch sel6 {
+		case 1:
+			v := sel6v1
+			if v.Complete {
+				return v.Timestamp.Sub(sent), nil
+			}
+		case 2:
+			// Timeout, return an error below.
+		default:
+			panic("dstmigrate: no select case ran")
 		}
-	case <-time.After(m.config.ProbeTimeout):
-		// Timeout, return an error below.
 	}
 
 	m.logger.Printf("[DEBUG] memberlist: Failed UDP ping: %v (timeout reached)", node)
@@ -567,7 +636,7 @@ func (m *Memberlist) resetNodes() {
 	defer m.nodeLock.Unlock()
 
 	// Move dead nodes, but respect gossip to the dead interval
-	deadIdx := moveDeadNodes(m.nodes, m.config.GossipToTheDeadTime)
+	deadIdx := moveDeadNodes(m.world(), m.nodes, m.config.GossipToTheDeadTime)
 
 	// Deregister the dead nodes
 	for i := deadIdx; i < len(m.nodes); i++ {
@@ -582,17 +651,17 @@ func (m *Memberlist) resetNodes() {
 	m.numNodes.Store(uint32(deadIdx))
 
 	// Shuffle live nodes
-	shuffleNodes(m.nodes)
+	shuffleNodes(m.world(), m.nodes)
 }
 
 // gossip is invoked every GossipInterval period to broadcast our gossip
 // messages to a few random nodes.
 func (m *Memberlist) gossip() {
-	defer metrics.MeasureSinceWithLabels([]string{"memberlist", "gossip"}, time.Now(), m.metricLabels)
+	defer metrics.MeasureSinceWithLabels([]string{"memberlist", "gossip"}, m.world().Now(), m.metricLabels)
 
 	// Get some random live, suspect, or recently dead nodes
 	m.nodeLock.RLock()
-	kNodes := kRandomNodes(m.config.GossipNodes, m.nodes, func(n *nodeState) bool {
+	kNodes := kRandomNodes(m.world(), m.config.GossipNodes, m.nodes, func(n *nodeState) bool {
 		if n.Name == m.config.Name {
 			return true
 		}
@@ -602,7 +671,7 @@ func (m *Memberlist) gossip() {
 			return false
 
 		case StateDead:
-			return time.Since(n.StateChange) > m.config.GossipToTheDeadTime
+			return m.world().Since(n.StateChange) > m.config.GossipToTheDeadTime
 
 		default:
 			return true
@@ -648,7 +717,7 @@ func (m *Memberlist) gossip() {
 func (m *Memberlist) pushPull() {
 	// Get a random live node
 	m.nodeLock.RLock()
-	nodes := kRandomNodes(1, m.nodes, func(n *nodeState) bool {
+	nodes := kRandomNodes(m.world(), 1, m.nodes, func(n *nodeState) bool {
 		return n.Name == m.config.Name ||
 			n.State != StateAlive
 	})
@@ -668,7 +737,7 @@ func (m *Memberlist) pushPull() {
 
 // pushPullNode does a complete state exchange with a specific node.
 func (m *Memberlist) pushPullNode(a Address, join bool) error {
-	defer metrics.MeasureSinceWithLabels([]string{"memberlist", "pushPullNode"}, time.Now(), m.metricLabels)
+	defer metrics.MeasureSinceWithLabels([]string{"memberlist", "pushPullNode"}, m.world().Now(), m.metricLabels)
 
 	// Attempt to send and receive with the node
 	remote, userState, err := m.sendAndReceiveState(a, join)
@@ -830,29 +899,56 @@ type ackMessage struct {
 // with a given sequence number is received. The `complete` field of the message
 // will be false on timeout. Any nack messages will cause an empty struct to be
 // passed to the nackCh, which can be nil if not needed.
-func (m *Memberlist) setProbeChannels(seqNo uint32, ackCh chan ackMessage, nackCh chan struct{}, timeout time.Duration) {
+func (m *Memberlist) setProbeChannels(seqNo uint32, ackCh dst.Chan[ackMessage], nackCh dst.Chan[struct{}], timeout time.Duration) {
 	// Create handler functions for acks and nacks
 	ackFn := func(payload []byte, timestamp time.Time) {
-		select {
-		case ackCh <- ackMessage{true, payload, timestamp}:
-		default:
+		{
+			var sel7 int
+			dst.Select(m.world(),
+				dst.OnSend(ackCh, ackMessage{true, payload, timestamp}, func() { sel7 = 1 }),
+				dst.Default(func() { sel7 = 2 }),
+			)
+			switch sel7 {
+			case 1:
+			case 2:
+			default:
+				panic("dstmigrate: no select case ran")
+			}
 		}
 	}
 	nackFn := func() {
-		select {
-		case nackCh <- struct{}{}:
-		default:
+		{
+			var sel8 int
+			dst.Select(m.world(),
+				dst.OnSend(nackCh, struct{}{}, func() { sel8 = 1 }),
+				dst.Default(func() { sel8 = 2 }),
+			)
+			switch sel8 {
+			case 1:
+			case 2:
+			default:
+				panic("dstmigrate: no select case ran")
+			}
 		}
 	}
 
 	// Add the handler, with a reaping routine
-	ah := &ackHandler{ackFn, nackFn, time.AfterFunc(timeout, func() {
+	ah := &ackHandler{ackFn, nackFn, m.world().AfterFunc(timeout, func() {
 		m.ackLock.Lock()
 		delete(m.ackHandlers, seqNo)
 		m.ackLock.Unlock()
-		select {
-		case ackCh <- ackMessage{false, nil, time.Now()}:
-		default:
+		{
+			var sel9 int
+			dst.Select(m.world(),
+				dst.OnSend(ackCh, ackMessage{false, nil, m.world().Now()}, func() { sel9 = 1 }),
+				dst.Default(func() { sel9 = 2 }),
+			)
+			switch sel9 {
+			case 1:
+			case 2:
+			default:
+				panic("dstmigrate: no select case ran")
+			}
 		}
 	})}
 
@@ -873,7 +969,7 @@ func (m *Memberlist) setAckHandler(seqNo uint32, ackFn func([]byte, time.Time), 
 	m.ackLock.Unlock()
 
 	// Setup a reaping routing
-	ah.timer = time.AfterFunc(timeout, func() {
+	ah.timer = m.world().AfterFunc(timeout, func() {
 		m.ackLock.Lock()
 		delete(m.ackHandlers, seqNo)
 		m.ackLock.Unlock()
@@ -937,7 +1033,7 @@ func (m *Memberlist) refute(me *nodeState, accusedInc uint32) {
 
 // aliveNode is invoked by the network layer when we get a message about a
 // live node.
-func (m *Memberlist) aliveNode(a *alive, notify chan struct{}, bootstrap bool) {
+func (m *Memberlist) aliveNode(a *alive, notify dst.Chan[struct{}], bootstrap bool) {
 	m.nodeLock.Lock()
 	defer m.nodeLock.Unlock()
 	state, ok := m.nodeMap[a.Node]
@@ -1024,7 +1120,7 @@ func (m *Memberlist) aliveNode(a *alive, notify chan struct{}, bootstrap bool) {
 		// nodes did an append, failure detection bound would be
 		// very high.
 		n := len(m.nodes)
-		offset := randomOffset(n)
+		offset := randomOffset(m.world(), n)
 
 		// Add at the end and swap with the node at the offset
 		m.nodes = append(m.nodes, state)
@@ -1042,7 +1138,7 @@ func (m *Memberlist) aliveNode(a *alive, notify chan struct{}, bootstrap bool) {
 			}
 			// If DeadNodeReclaimTime is configured, check if enough time has elapsed since the node died.
 			canReclaim := (m.config.DeadNodeReclaimTime > 0 &&
-				time.Since(state.StateChange) > m.config.DeadNodeReclaimTime)
+				m.world().Since(state.StateChange) > m.config.DeadNodeReclaimTime)
 
 			// Allow the address to be updated if a dead node is being replaced.
 			if state.State == StateLeft || (state.State == StateDead && canReclaim) {
@@ -1132,7 +1228,7 @@ func (m *Memberlist) aliveNode(a *alive, notify chan struct{}, bootstrap bool) {
 		state.Port = a.Port
 		if state.State != StateAlive {
 			state.State = StateAlive
-			state.StateChange = time.Now()
+			state.StateChange = m.world().Now()
 		}
 	}
 
@@ -1200,7 +1296,7 @@ func (m *Memberlist) suspectNode(s *suspect) {
 	// Update the state
 	state.Incarnation = s.Incarnation
 	state.State = StateSuspect
-	changeTime := time.Now()
+	changeTime := m.world().Now()
 	state.StateChange = changeTime
 
 	// Setup a suspicion timer. Given that we don't have any known phase
@@ -1242,7 +1338,7 @@ func (m *Memberlist) suspectNode(s *suspect) {
 			m.deadNode(d)
 		}
 	}
-	m.nodeTimers[s.Node] = newSuspicion(s.From, k, min, max, fn)
+	m.nodeTimers[s.Node] = newSuspicion(m.world(), s.From, k, min, max, fn)
 }
 
 // deadNode is invoked by the network layer when we get a message
@@ -1298,7 +1394,7 @@ func (m *Memberlist) deadNode(d *dead) {
 	} else {
 		state.State = StateDead
 	}
-	state.StateChange = time.Now()
+	state.StateChange = m.world().Now()
 
 	// Notify of death
 	if m.config.Events != nil {
@@ -1320,7 +1416,7 @@ func (m *Memberlist) mergeState(remote []pushNodeState) {
 				Meta:        r.Meta,
 				Vsn:         r.Vsn,
 			}
-			m.aliveNode(&a, nil, false)
+			m.aliveNode(&a, dst.Chan[struct{}]{}, false)
 
 		case StateLeft:
 			d := dead{Incarnation: r.Incarnation, Node: r.Name, From: r.Name}

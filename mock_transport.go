@@ -10,11 +10,17 @@ import (
 	"net"
 	"strconv"
 	"time"
+
+	"github.com/prince776/go-dst-kit/dst"
 )
 
 // MockNetwork is used as a factory that produces MockTransport instances which
 // are uniquely addressed and wired up to talk to each other.
 type MockNetwork struct {
+	// World is the World its transports' channels and clocks belong to
+	// (nil: the real World).
+	World *dst.World
+
 	transportsByAddr map[string]*MockTransport
 	transportsByName map[string]*MockTransport
 	port             int
@@ -28,8 +34,8 @@ func (n *MockNetwork) NewTransport(name string) *MockTransport {
 	transport := &MockTransport{
 		net:      n,
 		addr:     &MockAddress{addr, name},
-		packetCh: make(chan *Packet),
-		streamCh: make(chan net.Conn),
+		packetCh: dst.MakeChan[*Packet](n.world(), 0),
+		streamCh: dst.MakeChan[net.Conn](n.world(), 0),
 	}
 
 	if n.transportsByAddr == nil {
@@ -66,8 +72,8 @@ func (a *MockAddress) String() string {
 type MockTransport struct {
 	net      *MockNetwork
 	addr     *MockAddress
-	packetCh chan *Packet
-	streamCh chan net.Conn
+	packetCh dst.Chan[*Packet]
+	streamCh dst.Chan[net.Conn]
 }
 
 var _ NodeAwareTransport = (*MockTransport)(nil)
@@ -105,17 +111,23 @@ func (t *MockTransport) WriteToAddress(b []byte, a Address) (time.Time, error) {
 		return time.Time{}, err
 	}
 
-	now := time.Now()
-	dest.packetCh <- &Packet{
+	now := t.net.world().Now()
+	dest.packetCh.Send(&Packet{
 		Buf:       b,
 		From:      t.addr,
 		Timestamp: now,
-	}
+	})
+
 	return now, nil
 }
 
 // See Transport.
 func (t *MockTransport) PacketCh() <-chan *Packet {
+	return t.packetCh.Raw()
+}
+
+// See WorldTransport.
+func (t *MockTransport) PacketChan() dst.Chan[*Packet] {
 	return t.packetCh
 }
 
@@ -141,11 +153,12 @@ func (t *MockTransport) IngestPacket(conn net.Conn, addr net.Addr, now time.Time
 	}
 
 	// Inject the packet.
-	t.packetCh <- &Packet{
+	t.packetCh.Send(&Packet{
 		Buf:       buf.Bytes(),
 		From:      addr,
 		Timestamp: now,
-	}
+	})
+
 	return nil
 }
 
@@ -163,18 +176,23 @@ func (t *MockTransport) DialAddressTimeout(a Address, timeout time.Duration) (ne
 	}
 
 	p1, p2 := net.Pipe()
-	dest.streamCh <- p1
+	dest.streamCh.Send(p1)
 	return p2, nil
 }
 
 // See Transport.
 func (t *MockTransport) StreamCh() <-chan net.Conn {
+	return t.streamCh.Raw()
+}
+
+// See WorldTransport.
+func (t *MockTransport) StreamChan() dst.Chan[net.Conn] {
 	return t.streamCh
 }
 
 // See NodeAwareTransport.
 func (t *MockTransport) IngestStream(conn net.Conn) error {
-	t.streamCh <- conn
+	t.streamCh.Send(conn)
 	return nil
 }
 
@@ -197,4 +215,11 @@ func (t *MockTransport) getPeer(a Address) (*MockTransport, error) {
 		return nil, fmt.Errorf("no route to %s", a)
 	}
 	return dest, nil
+}
+
+func (n *MockNetwork) world() *dst.World {
+	if n.World != nil {
+		return n.World
+	}
+	return theRealWorld()
 }

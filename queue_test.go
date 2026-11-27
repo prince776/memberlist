@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/google/btree"
+	"github.com/prince776/go-dst-kit/dst"
 	"github.com/stretchr/testify/require"
 )
 
@@ -73,9 +74,9 @@ func TestLimitedBroadcastLess(t *testing.T) {
 
 func TestTransmitLimited_Queue(t *testing.T) {
 	q := &TransmitLimitedQueue{RetransmitMult: 1, NumNodes: func() int { return 1 }}
-	q.QueueBroadcast(&memberlistBroadcast{"test", nil, nil})
-	q.QueueBroadcast(&memberlistBroadcast{"foo", nil, nil})
-	q.QueueBroadcast(&memberlistBroadcast{"bar", nil, nil})
+	q.QueueBroadcast(&memberlistBroadcast{"test", nil, dst.Chan[struct{}]{}})
+	q.QueueBroadcast(&memberlistBroadcast{"foo", nil, dst.Chan[struct{}]{}})
+	q.QueueBroadcast(&memberlistBroadcast{"bar", nil, dst.Chan[struct{}]{}})
 
 	if q.NumQueued() != 3 {
 		t.Fatalf("bad len")
@@ -92,7 +93,7 @@ func TestTransmitLimited_Queue(t *testing.T) {
 	}
 
 	// Should invalidate previous message
-	q.QueueBroadcast(&memberlistBroadcast{"test", nil, nil})
+	q.QueueBroadcast(&memberlistBroadcast{"test", nil, dst.Chan[struct{}]{}})
 
 	if q.NumQueued() != 3 {
 		t.Fatalf("bad len")
@@ -113,10 +114,10 @@ func TestTransmitLimited_GetBroadcasts(t *testing.T) {
 	q := &TransmitLimitedQueue{RetransmitMult: 3, NumNodes: func() int { return 10 }}
 
 	// 18 bytes per message
-	q.QueueBroadcast(&memberlistBroadcast{"test", []byte("1. this is a test."), nil})
-	q.QueueBroadcast(&memberlistBroadcast{"foo", []byte("2. this is a test."), nil})
-	q.QueueBroadcast(&memberlistBroadcast{"bar", []byte("3. this is a test."), nil})
-	q.QueueBroadcast(&memberlistBroadcast{"baz", []byte("4. this is a test."), nil})
+	q.QueueBroadcast(&memberlistBroadcast{"test", []byte("1. this is a test."), dst.Chan[struct{}]{}})
+	q.QueueBroadcast(&memberlistBroadcast{"foo", []byte("2. this is a test."), dst.Chan[struct{}]{}})
+	q.QueueBroadcast(&memberlistBroadcast{"bar", []byte("3. this is a test."), dst.Chan[struct{}]{}})
+	q.QueueBroadcast(&memberlistBroadcast{"baz", []byte("4. this is a test."), dst.Chan[struct{}]{}})
 
 	// 2 byte overhead per message, should get all 4 messages
 	all := q.GetBroadcasts(2, 80)
@@ -134,10 +135,10 @@ func TestTransmitLimited_GetBroadcasts_Limit(t *testing.T) {
 	require.Equal(t, 2, retransmitLimit(q.RetransmitMult, q.NumNodes()), "sanity check transmit limits")
 
 	// 18 bytes per message
-	q.QueueBroadcast(&memberlistBroadcast{"test", []byte("1. this is a test."), nil})
-	q.QueueBroadcast(&memberlistBroadcast{"foo", []byte("2. this is a test."), nil})
-	q.QueueBroadcast(&memberlistBroadcast{"bar", []byte("3. this is a test."), nil})
-	q.QueueBroadcast(&memberlistBroadcast{"baz", []byte("4. this is a test."), nil})
+	q.QueueBroadcast(&memberlistBroadcast{"test", []byte("1. this is a test."), dst.Chan[struct{}]{}})
+	q.QueueBroadcast(&memberlistBroadcast{"foo", []byte("2. this is a test."), dst.Chan[struct{}]{}})
+	q.QueueBroadcast(&memberlistBroadcast{"bar", []byte("3. this is a test."), dst.Chan[struct{}]{}})
+	q.QueueBroadcast(&memberlistBroadcast{"baz", []byte("4. this is a test."), dst.Chan[struct{}]{}})
 
 	require.Equal(t, int64(4), q.idGen, "we handed out 4 IDs")
 
@@ -176,14 +177,14 @@ func prettyPrintMessages(msgs [][]byte) []string {
 func TestTransmitLimited_Prune(t *testing.T) {
 	q := &TransmitLimitedQueue{RetransmitMult: 1, NumNodes: func() int { return 10 }}
 
-	ch1 := make(chan struct{}, 1)
-	ch2 := make(chan struct{}, 1)
+	ch1 := dst.MakeChan[struct{}](theRealWorld(), 1)
+	ch2 := dst.MakeChan[struct{}](theRealWorld(), 1)
 
 	// 18 bytes per message
 	q.QueueBroadcast(&memberlistBroadcast{"test", []byte("1. this is a test."), ch1})
 	q.QueueBroadcast(&memberlistBroadcast{"foo", []byte("2. this is a test."), ch2})
-	q.QueueBroadcast(&memberlistBroadcast{"bar", []byte("3. this is a test."), nil})
-	q.QueueBroadcast(&memberlistBroadcast{"baz", []byte("4. this is a test."), nil})
+	q.QueueBroadcast(&memberlistBroadcast{"bar", []byte("3. this is a test."), dst.Chan[struct{}]{}})
+	q.QueueBroadcast(&memberlistBroadcast{"baz", []byte("4. this is a test."), dst.Chan[struct{}]{}})
 
 	// Keep only 2
 	q.Prune(2)
@@ -191,15 +192,33 @@ func TestTransmitLimited_Prune(t *testing.T) {
 	require.Equal(t, 2, q.NumQueued())
 
 	// Should notify the first two
-	select {
-	case <-ch1:
-	default:
-		t.Fatalf("expected invalidation")
+	{
+		var sel1 int
+		dst.Select(theRealWorld(),
+			dst.OnRecv(ch1, func(_ struct{}, _ bool) { sel1 = 1 }),
+			dst.Default(func() { sel1 = 2 }),
+		)
+		switch sel1 {
+		case 1:
+		case 2:
+			t.Fatalf("expected invalidation")
+		default:
+			panic("dstmigrate: no select case ran")
+		}
 	}
-	select {
-	case <-ch2:
-	default:
-		t.Fatalf("expected invalidation")
+	{
+		var sel2 int
+		dst.Select(theRealWorld(),
+			dst.OnRecv(ch2, func(_ struct{}, _ bool) { sel2 = 1 }),
+			dst.Default(func() { sel2 = 2 }),
+		)
+		switch sel2 {
+		case 1:
+		case 2:
+			t.Fatalf("expected invalidation")
+		default:
+			panic("dstmigrate: no select case ran")
+		}
 	}
 
 	dump := q.orderedView()
@@ -216,7 +235,7 @@ func TestTransmitLimited_ordering(t *testing.T) {
 	q := &TransmitLimitedQueue{RetransmitMult: 1, NumNodes: func() int { return 10 }}
 
 	insert := func(name string, transmits int) {
-		q.queueBroadcast(&memberlistBroadcast{name, []byte(name), make(chan struct{})}, transmits)
+		q.queueBroadcast(&memberlistBroadcast{name, []byte(name), dst.MakeChan[struct{}](theRealWorld(), 0)}, transmits)
 	}
 
 	insert("node0", 0)

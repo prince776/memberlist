@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prince776/go-dst-kit/dst"
 	"github.com/stretchr/testify/require"
 )
 
@@ -146,7 +147,7 @@ func TestTransport_Send(t *testing.T) {
 	if err := m2.SendReliable(n1, []byte("SendReliable")); err != nil {
 		t.Fatalf("err: %v", err)
 	}
-	time.Sleep(100 * time.Millisecond)
+	theRealWorld().Sleep(100 * time.Millisecond)
 
 	expected := []string{"SendTo", "SendToUDP", "SendToTCP", "SendBestEffort", "SendReliable"}
 
@@ -189,7 +190,7 @@ func TestTransport_TcpListenBackoff(t *testing.T) {
 	countingWriter := testCountingWriter{t, &numCalls}
 	countingLogger := log.New(countingWriter, "test", log.LstdFlags)
 	transport := NetTransport{
-		streamCh: make(chan net.Conn),
+		streamCh: dst.MakeChan[net.Conn](theRealWorld(), 0),
 		logger:   countingLogger,
 	}
 	transport.wg.Add(1)
@@ -199,23 +200,33 @@ func TestTransport_TcpListenBackoff(t *testing.T) {
 	if err := listener.Close(); err != nil {
 		t.Fatalf("not able to close the listener: %v", err)
 	}
-	go transport.tcpListen(listener)
+	theRealWorld().Go(func() { transport.tcpListen(listener) })
 
 	// sleep (+yield) for testTime seconds before asking the accept loop to shut down
-	time.Sleep(testTime)
+	theRealWorld().Sleep(testTime)
 	transport.shutdown.Store(1)
 
 	// Verify that the wg was completed on exit (but without blocking this test)
 	// maxDelay == 1s, so we will give the routine 1.25s to loop around and shut down.
-	c := make(chan struct{})
-	go func() {
-		defer close(c)
+	c := dst.MakeChan[struct{}](theRealWorld(), 0)
+	theRealWorld().Go(func() {
+		defer c.Close()
 		transport.wg.Wait()
-	}()
-	select {
-	case <-c:
-	case <-time.After(1250 * time.Millisecond):
-		t.Error("timed out waiting for transport waitgroup to be done after flagging shutdown")
+	})
+
+	{
+		var sel1 int
+		dst.Select(theRealWorld(),
+			dst.OnRecv(c, func(_ struct{}, _ bool) { sel1 = 1 }),
+			dst.OnRecv(theRealWorld().After(1250*time.Millisecond), func(_ time.Time, _ bool) { sel1 = 2 }),
+		)
+		switch sel1 {
+		case 1:
+		case 2:
+			t.Error("timed out waiting for transport waitgroup to be done after flagging shutdown")
+		default:
+			panic("dstmigrate: no select case ran")
+		}
 	}
 
 	// In testTime==4s, we expect to loop approximately 12 times (and log approximately 11 errors),
@@ -230,5 +241,5 @@ func TestTransport_TcpListenBackoff(t *testing.T) {
 	require.True(t, numCalls < 14)
 
 	// no connections should have been accepted and sent to the channel
-	require.Equal(t, len(transport.streamCh), 0)
+	require.Equal(t, transport.streamCh.Len(), 0)
 }

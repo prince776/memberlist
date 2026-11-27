@@ -8,13 +8,15 @@ import (
 	"compress/lzw"
 	"encoding/binary"
 	"fmt"
+	"github.com/prince776/go-dst-kit/dst"
+	"github.com/prince776/go-dst-kit/realworld"
 	"io"
 	"math"
-	"math/rand/v2"
 	"net"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hashicorp/go-msgpack/v2/codec"
@@ -53,11 +55,11 @@ func encode(msgType messageType, in any, msgpackUseNewTimeFormat bool) (*bytes.B
 }
 
 // Returns a random offset between 0 and n
-func randomOffset(n int) int {
+func randomOffset(w *dst.World, n int) int {
 	if n == 0 {
 		return 0
 	}
-	return rand.IntN(n)
+	return w.Rand().IntN(n)
 }
 
 // suspicionTimeout computes the timeout that should be used when
@@ -77,8 +79,8 @@ func retransmitLimit(retransmitMult, n int) int {
 }
 
 // shuffleNodes randomly shuffles the input nodes using the Fisher-Yates shuffle
-func shuffleNodes(nodes []*nodeState) {
-	rand.Shuffle(len(nodes), func(i, j int) {
+func shuffleNodes(w *dst.World, nodes []*nodeState) {
+	w.Rand().Shuffle(len(nodes), func(i, j int) {
 		nodes[i], nodes[j] = nodes[j], nodes[i]
 	})
 }
@@ -98,7 +100,7 @@ func pushPullScale(interval time.Duration, n int) time.Duration {
 
 // moveDeadNodes moves dead and left nodes that that have not changed during the gossipToTheDeadTime interval
 // to the end of the slice and returns the index of the first moved node.
-func moveDeadNodes(nodes []*nodeState, gossipToTheDeadTime time.Duration) int {
+func moveDeadNodes(w *dst.World, nodes []*nodeState, gossipToTheDeadTime time.Duration) int {
 	numDead := 0
 	n := len(nodes)
 	for i := 0; i < n-numDead; i++ {
@@ -107,7 +109,7 @@ func moveDeadNodes(nodes []*nodeState, gossipToTheDeadTime time.Duration) int {
 		}
 
 		// Respect the gossip to the dead interval
-		if time.Since(nodes[i].StateChange) <= gossipToTheDeadTime {
+		if w.Since(nodes[i].StateChange) <= gossipToTheDeadTime {
 			continue
 		}
 
@@ -122,7 +124,7 @@ func moveDeadNodes(nodes []*nodeState, gossipToTheDeadTime time.Duration) int {
 // kRandomNodes is used to select up to k random Nodes, excluding any nodes where
 // the exclude function returns true. It is possible that less than k nodes are
 // returned.
-func kRandomNodes(k int, nodes []*nodeState, exclude func(*nodeState) bool) []Node {
+func kRandomNodes(w *dst.World, k int, nodes []*nodeState, exclude func(*nodeState) bool) []Node {
 	n := len(nodes)
 	kNodes := make([]Node, 0, k)
 
@@ -131,7 +133,7 @@ func kRandomNodes(k int, nodes []*nodeState, exclude func(*nodeState) bool) []No
 	// to ensure the search is exhaustive
 	if n < k*3 {
 		nodes := slices.Clone(nodes)
-		shuffleNodes(nodes)
+		shuffleNodes(w, nodes)
 		for idx := 0; idx < n && len(kNodes) < k; idx++ {
 			state := nodes[idx]
 			if exclude != nil && exclude(state) {
@@ -147,7 +149,7 @@ OUTER:
 	// but when n >= k*3 but still not "large", we want to give the search a shot
 	// at being exhaustive
 	for i := 0; i < 3*n && len(kNodes) < k; i++ {
-		idx := randomOffset(n)
+		idx := randomOffset(w, n)
 		state := nodes[idx]
 
 		if exclude != nil && exclude(state) {
@@ -343,3 +345,7 @@ func ensurePort(s string, port int) string {
 	s = net.JoinHostPort(s, strconv.Itoa(port))
 	return s
 }
+
+// theRealWorld is the real World, for code with no World of its own (a
+// Config without one, a transport made on its own, the tests).
+var theRealWorld = sync.OnceValue(func() *dst.World { return realworld.New(realworld.Options{}) })

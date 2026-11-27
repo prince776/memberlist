@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net"
 	"time"
+
+	"github.com/prince776/go-dst-kit/dst"
 )
 
 // Packet is used to provide some metadata about incoming packets from peers
@@ -66,6 +68,26 @@ type Transport interface {
 	// Shutdown is called when memberlist is shutting down; this gives the
 	// transport a chance to clean up any listeners.
 	Shutdown() error
+}
+
+// WorldTransport is an optional extension of Transport for one whose
+// channels are a go-dst-kit World's: memberlist then receives through them,
+// which works in a simulated World too. A Transport without it is read
+// through its native PacketCh and StreamCh, which only a real World can
+// wait on. NetTransport and MockTransport implement it.
+type WorldTransport interface {
+	// PacketChan is PacketCh as a World channel.
+	PacketChan() dst.Chan[*Packet]
+	// StreamChan is StreamCh as a World channel.
+	StreamChan() dst.Chan[net.Conn]
+}
+
+// transportChans returns the channels memberlist receives from t on.
+func transportChans(t Transport) (dst.Chan[*Packet], dst.Chan[net.Conn]) {
+	if wt, ok := t.(WorldTransport); ok {
+		return wt.PacketChan(), wt.StreamChan()
+	}
+	return dst.RecvOnly(t.PacketCh()), dst.RecvOnly(t.StreamCh())
 }
 
 type Address struct {

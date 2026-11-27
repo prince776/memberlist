@@ -6,11 +6,13 @@ package memberlist
 import (
 	"reflect"
 	"testing"
+
+	"github.com/prince776/go-dst-kit/dst"
 )
 
 func TestMemberlistBroadcast_Invalidates(t *testing.T) {
-	m1 := &memberlistBroadcast{"test", nil, nil}
-	m2 := &memberlistBroadcast{"foo", nil, nil}
+	m1 := &memberlistBroadcast{"test", nil, dst.Chan[struct{}]{}}
+	m2 := &memberlistBroadcast{"foo", nil, dst.Chan[struct{}]{}}
 
 	if m1.Invalidates(m2) || m2.Invalidates(m1) {
 		t.Fatalf("unexpected invalidation")
@@ -22,7 +24,7 @@ func TestMemberlistBroadcast_Invalidates(t *testing.T) {
 }
 
 func TestMemberlistBroadcast_Message(t *testing.T) {
-	m1 := &memberlistBroadcast{"test", []byte("test"), nil}
+	m1 := &memberlistBroadcast{"test", []byte("test"), dst.Chan[struct{}]{}}
 	msg := m1.Message()
 	if !reflect.DeepEqual(msg, []byte("test")) {
 		t.Fatalf("messages do not match")

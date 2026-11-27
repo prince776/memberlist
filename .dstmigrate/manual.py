@@ -1,0 +1,368 @@
+# Hand edits after dstmigrate: where the tool can't know the World, and
+# the API choices it can't make (the public Transport interface keeps its
+# native channels; WorldTransport is the optional World-aware extension).
+import re, sys
+
+def edit(path, *pairs):
+    s = open(path).read()
+    for old, new in pairs:
+        if old not in s:
+            sys.exit(f"manual.py: {path}: not found:\n{old}")
+        s = s.replace(old, new)
+    open(path, 'w').write(s)
+
+def imports(path, *paths):
+    s = open(path).read()
+    for p in paths:
+        if '"%s"' % p not in s:
+            s = s.replace('import (\n', 'import (\n\t"%s"\n' % p, 1)
+    open(path, 'w').write(s)
+
+# ---- config.go: the World memberlist runs in ----
+edit('config.go', ('''type Config struct {
+	// The name of this node. This must be unique in the cluster.
+	Name string
+''', '''type Config struct {
+	// The name of this node. This must be unique in the cluster.
+	Name string
+
+	// World is the go-dst-kit World memberlist runs in: its goroutines,
+	// timers, clock, locks, randomness and, through the default
+	// NetTransport, its network. Nil is the real World (production).
+	// A simulated World runs a whole cluster deterministically in tests.
+	World *dst.World
+'''))
+imports('config.go', 'github.com/prince776/go-dst-kit/dst')
+
+# ---- util.go: theRealWorld; random helpers take the World ----
+edit('util.go',
+    ('func randomOffset(n int) int {', 'func randomOffset(w *dst.World, n int) int {'),
+    ('return __w.Rand().IntN(n)', 'return w.Rand().IntN(n)'),
+    ('func shuffleNodes(nodes []*nodeState) {', 'func shuffleNodes(w *dst.World, nodes []*nodeState) {'),
+    ('__w.Rand().Shuffle(len(nodes)', 'w.Rand().Shuffle(len(nodes)'),
+    ('func moveDeadNodes(nodes []*nodeState, gossipToTheDeadTime time.Duration) int {',
+     'func moveDeadNodes(w *dst.World, nodes []*nodeState, gossipToTheDeadTime time.Duration) int {'),
+    ('if __w.Since(nodes[i].StateChange)', 'if w.Since(nodes[i].StateChange)'),
+    ('func kRandomNodes(k int, nodes []*nodeState,', 'func kRandomNodes(w *dst.World, k int, nodes []*nodeState,'),
+    ('\t\tshuffleNodes(nodes)\n', '\t\tshuffleNodes(w, nodes)\n'),
+    ('idx := randomOffset(n)', 'idx := randomOffset(w, n)'),
+)
+s = open('util.go').read()
+s += '''
+// theRealWorld is the real World, for code with no World of its own (a
+// Config without one, a transport made on its own, the tests).
+var theRealWorld = sync.OnceValue(func() *dst.World { return realworld.New(realworld.Options{}) })
+'''
+open('util.go', 'w').write(s)
+imports('util.go', 'sync', 'github.com/prince776/go-dst-kit/dst', 'github.com/prince776/go-dst-kit/realworld')
+
+# ---- state.go and memberlist.go: pass m.w ----
+edit('state.go',
+    ('kRandomNodes(m.config.IndirectChecks,', 'kRandomNodes(m.world(), m.config.IndirectChecks,'),
+    ('kRandomNodes(m.config.GossipNodes,', 'kRandomNodes(m.world(), m.config.GossipNodes,'),
+    ('kRandomNodes(1, m.nodes,', 'kRandomNodes(m.world(), 1, m.nodes,'),
+    ('moveDeadNodes(m.nodes,', 'moveDeadNodes(m.world(), m.nodes,'),
+    ('\tshuffleNodes(m.nodes)\n', '\tshuffleNodes(m.world(), m.nodes)\n'),
+    ('offset := randomOffset(n)', 'offset := randomOffset(m.world(), n)'),
+    ('newSuspicion(s.From, k,', 'newSuspicion(m.world(), s.From, k,'),
+)
+
+# ---- suspicion.go: the timer's World ----
+edit('suspicion.go',
+    ('''type suspicion struct {
+''', '''type suspicion struct {
+	w *dst.World
+
+'''),
+    ('func newSuspicion(from string,', 'func newSuspicion(w *dst.World, from string,'),
+    ('''	s := &suspicion{
+''', '''	s := &suspicion{
+		w:             w,
+'''),
+    ('s.timer = __w.AfterFunc(', 's.timer = w.AfterFunc('),
+    ('s.start = __w.Now()', 's.start = w.Now()'),
+)
+
+# ---- broadcast.go: Finished's non-blocking notify needs no World ----
+s = open('broadcast.go').read()
+i = s.index('func (b *memberlistBroadcast) Finished() {')
+j = s.index('\n}\n', i) + 3
+s = s[:i] + '''func (b *memberlistBroadcast) Finished() {
+	b.notify.TrySend(struct{}{})
+}
+''' + s[j:]
+open('broadcast.go', 'w').write(s)
+
+# ---- security.go: nonces from the World's random stream ----
+edit('security.go',
+    ('func encryptPayload(vsn encryptionVersion, key []byte, msg []byte, data []byte, dst *bytes.Buffer) error {',
+     '''func encryptPayload(vsn encryptionVersion, key []byte, msg []byte, data []byte, dst *bytes.Buffer) error {
+	return encryptPayloadRand(cryptoRand, vsn, key, msg, data, dst)
+}
+
+// cryptoRand is crypto/rand.Reader: the real World's.
+var cryptoRand = dstpkg.CryptoReader(theRealWorld())
+
+// encryptPayloadRand is encryptPayload with the nonce drawn from rnd (a
+// World's dst.CryptoReader, so a simulation replays).
+func encryptPayloadRand(rnd io.Reader, vsn encryptionVersion, key []byte, msg []byte, data []byte, dst *bytes.Buffer) error {'''),
+    ('io.CopyN(dst, dst.CryptoReader(__w), nonceSize)', 'io.CopyN(dst, rnd, nonceSize)'),
+    # The parameter named dst hides the package: import it as dstpkg.
+    ('import (\n', 'import (\n\tdstpkg "github.com/prince776/go-dst-kit/dst"\n'),
+)
+edit('net.go',
+    ('err := encryptPayload(m.encryptionVersion(), primaryKey,', 'err := encryptPayloadRand(dst.CryptoReader(m.world()), m.encryptionVersion(), primaryKey,'),
+    ('err := encryptPayload(encVsn, key,', 'err := encryptPayloadRand(dst.CryptoReader(m.world()), encVsn, key,'),
+)
+
+# ---- transport.go: the public interface keeps native channels ----
+edit('transport.go',
+    ('PacketCh() dst.Chan[*Packet]', 'PacketCh() <-chan *Packet'),
+    ('StreamCh() dst.Chan[net.Conn]', 'StreamCh() <-chan net.Conn'),
+    ('''type Address struct {''', '''// WorldTransport is an optional extension of Transport for one whose
+// channels are a go-dst-kit World's: memberlist then receives through them,
+// which works in a simulated World too. A Transport without it is read
+// through its native PacketCh and StreamCh, which only a real World can
+// wait on. NetTransport and MockTransport implement it.
+type WorldTransport interface {
+	// PacketChan is PacketCh as a World channel.
+	PacketChan() dst.Chan[*Packet]
+	// StreamChan is StreamCh as a World channel.
+	StreamChan() dst.Chan[net.Conn]
+}
+
+// transportChans returns the channels memberlist receives from t on.
+func transportChans(t Transport) (dst.Chan[*Packet], dst.Chan[net.Conn]) {
+	if wt, ok := t.(WorldTransport); ok {
+		return wt.PacketChan(), wt.StreamChan()
+	}
+	return dst.RecvOnly(t.PacketCh()), dst.RecvOnly(t.StreamCh())
+}
+
+type Address struct {'''),
+)
+
+# ---- memberlist.go: the World, and the transport's channels ----
+edit('memberlist.go',
+    ('''	transport NodeAwareTransport
+''', '''	transport NodeAwareTransport
+	packetCh  dst.Chan[*Packet]  // the transport's, as World channels
+	streamCh  dst.Chan[net.Conn] // (see WorldTransport)
+
+	w *dst.World // the World memberlist runs in (Config.World)
+'''),
+    ('''func newMemberlist(conf *Config) (*Memberlist, error) {
+''', '''func newMemberlist(conf *Config) (*Memberlist, error) {
+	w := conf.World
+	if w == nil {
+		w = theRealWorld()
+	}
+'''),
+    ('''			Logger:       logger,
+			MetricLabels: conf.MetricLabels,
+		}
+''', '''			Logger:       logger,
+			MetricLabels: conf.MetricLabels,
+			World:        w,
+		}
+'''),
+    ('''	m := &Memberlist{
+		config:               conf,
+''', '''	packetCh, streamCh := transportChans(transport)
+	m := &Memberlist{
+		w:                    w,
+		packetCh:             packetCh,
+		streamCh:             streamCh,
+		config:               conf,
+'''),
+    ('dst.MakeChan[struct{}](__w, 0),\n\t\tleaveBroadcast:       dst.MakeChan[struct{}](__w, 1),',
+     'dst.MakeChan[struct{}](w, 0),\n\t\tleaveBroadcast:       dst.MakeChan[struct{}](w, 1),'),
+    ('handoffCh:            dst.MakeChan[struct{}](__w, 1),', 'handoffCh:            dst.MakeChan[struct{}](w, 1),'),
+    ('''	__w.Go(func() { m.streamListen() })
+	__w.Go(func() { m.packetListen() })
+	__w.Go(func() { m.packetHandler() })
+	__w.Go(func() { m.checkBroadcastQueueDepth() })''', '''	w.Go(func() { m.streamListen() })
+	w.Go(func() { m.packetListen() })
+	w.Go(func() { m.packetHandler() })
+	w.Go(func() { m.checkBroadcastQueueDepth() })'''),
+)
+s = open('memberlist.go').read()
+s += '''
+// world is the World memberlist runs in: Config.World, else the real one
+// (also for a Memberlist made as a literal, as some tests do).
+func (m *Memberlist) world() *dst.World {
+	if m.w != nil {
+		return m.w
+	}
+	return theRealWorld()
+}
+'''
+open('memberlist.go', 'w').write(s)
+edit('net.go',
+    ('dst.OnRecv(m.transport.StreamCh(),', 'dst.OnRecv(m.streamCh,'),
+    ('dst.OnRecv(m.transport.PacketCh(),', 'dst.OnRecv(m.packetCh,'),
+)
+
+# ---- net_transport.go: listeners and dials on the World's network ----
+edit('net_transport.go',
+    ('''	// MetricLabels is a map of optional labels to apply to all metrics
+	// emitted by this transport.
+	MetricLabels []metrics.Label
+}
+''', '''	// MetricLabels is a map of optional labels to apply to all metrics
+	// emitted by this transport.
+	MetricLabels []metrics.Label
+
+	// World is the go-dst-kit World whose network, goroutines and clock
+	// the transport uses (nil: the real World).
+	World *dst.World
+}
+'''),
+    ('''	tcpListeners []*net.TCPListener
+	udpListeners []*net.UDPConn
+''', '''	tcpListeners []net.Listener
+	udpListeners []net.PacketConn
+	w            *dst.World
+'''),
+    ('''	// Build out the new transport.
+	var ok bool
+	t := NetTransport{
+		config:       config,
+		packetCh:     dst.MakeChan[*Packet](__w, 0),
+		streamCh:     dst.MakeChan[net.Conn](__w, 0),
+''', '''	// Build out the new transport.
+	w := config.World
+	if w == nil {
+		w = theRealWorld()
+	}
+	var ok bool
+	t := NetTransport{
+		w:            w,
+		config:       config,
+		packetCh:     dst.MakeChan[*Packet](w, 0),
+		streamCh:     dst.MakeChan[net.Conn](w, 0),
+'''),
+    ('tcpLn, err := net.ListenTCP("tcp", tcpAddr)', 'tcpLn, err := w.Net().Listen("tcp", tcpAddr.String())'),
+    ('udpLn, err := net.ListenUDP("udp", udpAddr)', 'udpLn, err := w.Net().ListenPacket("udp", udpAddr.String())'),
+    ('''		if err := setUDPRecvBuf(udpLn); err != nil {
+			return nil, fmt.Errorf("failed to resize UDP buffer: %v", err)
+		}''', '''		if uc, isUDP := udpLn.(*net.UDPConn); isUDP {
+			if err := setUDPRecvBuf(uc); err != nil {
+				return nil, fmt.Errorf("failed to resize UDP buffer: %v", err)
+			}
+		}'''),
+    ('__w.Go(func() { t.tcpListen(goArg1) })', 'w.Go(func() { t.tcpListen(goArg1) })'),
+    ('__w.Go(func() { t.udpListen(goArg2) })', 'w.Go(func() { t.udpListen(goArg2) })'),
+    ('''func (t *NetTransport) PacketCh() dst.Chan[*Packet] {
+	return t.packetCh
+}''', '''func (t *NetTransport) PacketCh() <-chan *Packet {
+	return t.packetCh.Raw()
+}
+
+// See WorldTransport.
+func (t *NetTransport) PacketChan() dst.Chan[*Packet] {
+	return t.packetCh
+}'''),
+    ('''func (t *NetTransport) StreamCh() dst.Chan[net.Conn] {
+	return t.streamCh
+}''', '''func (t *NetTransport) StreamCh() <-chan net.Conn {
+	return t.streamCh.Raw()
+}
+
+// See WorldTransport.
+func (t *NetTransport) StreamChan() dst.Chan[net.Conn] {
+	return t.streamCh
+}'''),
+    ('''	dialer := net.Dialer{Timeout: timeout}
+	return dialer.Dial("tcp", addr)''', '''	// As net.Dialer: a zero timeout is none.
+	ctx := context.Background()
+	if timeout != 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = dst.WithTimeout(t.world(), ctx, timeout)
+		defer cancel()
+	}
+	return t.world().Net().DialContext(ctx, "tcp", addr)'''),
+    ('func (t *NetTransport) tcpListen(tcpLn *net.TCPListener) {', 'func (t *NetTransport) tcpListen(tcpLn net.Listener) {'),
+    ('conn, err := tcpLn.AcceptTCP()', 'conn, err := tcpLn.Accept()'),
+    ('func (t *NetTransport) udpListen(udpLn *net.UDPConn) {', 'func (t *NetTransport) udpListen(udpLn net.PacketConn) {'),
+)
+s = open('net_transport.go').read()
+s += '''
+// world is the transport's World: NetTransportConfig.World, else the real
+// one (also for a NetTransport made as a literal, as a test does).
+func (t *NetTransport) world() *dst.World {
+	if t.w != nil {
+		return t.w
+	}
+	return theRealWorld()
+}
+'''
+open('net_transport.go', 'w').write(s)
+imports('net_transport.go', 'context')
+
+# ---- mock_transport.go: MockNetwork's World, and WorldTransport ----
+s = open('mock_transport.go').read()
+s = re.sub(r'\bt\.net\.w\b', 't.net.world()', s)
+s = re.sub(r'\bn\.w\b', 'n.world()', s)
+open('mock_transport.go', 'w').write(s)
+edit('mock_transport.go',
+    ('''func (t *MockTransport) PacketCh() dst.Chan[*Packet] {
+	return t.packetCh
+}''', '''func (t *MockTransport) PacketCh() <-chan *Packet {
+	return t.packetCh.Raw()
+}
+
+// See WorldTransport.
+func (t *MockTransport) PacketChan() dst.Chan[*Packet] {
+	return t.packetCh
+}'''),
+    ('''func (t *MockTransport) StreamCh() dst.Chan[net.Conn] {
+	return t.streamCh
+}''', '''func (t *MockTransport) StreamCh() <-chan net.Conn {
+	return t.streamCh.Raw()
+}
+
+// See WorldTransport.
+func (t *MockTransport) StreamChan() dst.Chan[net.Conn] {
+	return t.streamCh
+}'''),
+)
+s = open('mock_transport.go').read()
+s = s.replace('''type MockNetwork struct {
+''', '''type MockNetwork struct {
+	// World is the World its transports' channels and clocks belong to
+	// (nil: the real World).
+	World *dst.World
+
+''', 1)
+s += '''
+func (n *MockNetwork) world() *dst.World {
+	if n.World != nil {
+		return n.World
+	}
+	return theRealWorld()
+}
+'''
+open('mock_transport.go', 'w').write(s)
+
+# ---- tests: the helpers' new World parameter ----
+for f in ['util_test.go', 'suspicion_test.go', 'keyring_test.go', 'security_test.go', 'state_test.go', 'memberlist_test.go', 'net_test.go']:
+    s = open(f).read()
+    t = s
+    for fn in ['kRandomNodes(', 'randomOffset(', 'shuffleNodes(', 'moveDeadNodes(', 'newSuspicion(']:
+        t = re.sub(r'(?<![\w.])' + re.escape(fn), fn + 'theRealWorld(), ', t)
+    if t != s:
+        open(f, 'w').write(t)
+
+# ---- event_delegate.go: ChannelEventDelegate keeps its native channel ----
+# (public API; a simulated World uses its own EventDelegate). Its tests make
+# the native channel and receive through dst.RecvOnly.
+import subprocess
+open('event_delegate.go', 'w').write(subprocess.run(['git', 'show', '5cd2c4b:event_delegate.go'], capture_output=True, text=True, check=True).stdout)
+for f in ['integ_test.go', 'state_test.go']:
+    s = open(f).read()
+    t = re.sub(r'(\w+) := dst\.MakeChan\[NodeEvent\]\(theRealWorld\(\), (\w+)\)', r'\1Raw := make(chan NodeEvent, \2)\n\t\1 := dst.RecvOnly(\1Raw)', s)
+    t = re.sub(r'ChannelEventDelegate\{(\w+)\}', r'ChannelEventDelegate{\1Raw}', t)
+    if t == s:
+        sys.exit(f"manual.py: {f}: no ChannelEventDelegate sites")
+    open(f, 'w').write(t)

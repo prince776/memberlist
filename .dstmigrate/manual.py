@@ -548,3 +548,46 @@ edit('suspicion.go',
 		}
 		if remaining > 0 {'''),
 )
+
+# ---- S7: a DST hook after SendReliable's dial, and the candidate fix ----
+edit('net.go',
+    ('''	conn, err := m.transport.DialAddressTimeout(a, m.config.TCPTimeout)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = conn.Close()
+	}()
+
+	bufConn := bytes.NewBuffer(nil)
+	if err := bufConn.WriteByte(byte(userMsg)); err != nil {''', '''	conn, err := m.transport.DialAddressTimeout(a, m.config.TCPTimeout)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = conn.Close()
+	}()
+	m.dstDialed()
+
+	bufConn := bytes.NewBuffer(nil)
+	if err := bufConn.WriteByte(byte(userMsg)); err != nil {'''),
+    # Candidate fix for S7: the receiver acknowledges a user message once
+    # it has handed it to the delegate, and SendReliable waits for that.
+    ('''	return m.rawSendMsgStream(conn, bufConn.Bytes(), m.config.Label)
+}''', '''	if err := m.rawSendMsgStream(conn, bufConn.Bytes(), m.config.Label); err != nil || !bug("fix-reliable-ack") {
+		return err
+	}
+	_ = conn.SetDeadline(m.world().Now().Add(m.config.TCPTimeout))
+	if _, err := io.ReadFull(conn, make([]byte, 1)); err != nil {
+		return fmt.Errorf("user message not acknowledged: %w", err)
+	}
+	return nil
+}'''),
+    ('''		if err := m.readUserMsg(bufConn, dec); err != nil {
+			m.logger.Printf("[ERR] memberlist: Failed to receive user message: %s %s", err, LogConn(conn))
+		}''', '''		if err := m.readUserMsg(bufConn, dec); err != nil {
+			m.logger.Printf("[ERR] memberlist: Failed to receive user message: %s %s", err, LogConn(conn))
+		} else if bug("fix-reliable-ack") {
+			_, _ = conn.Write([]byte{1})
+		}'''),
+)

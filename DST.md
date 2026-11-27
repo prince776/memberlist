@@ -426,10 +426,42 @@ memberlist's own tests only.
   - *Frequency:* in the quick sweeps it occurs about once per 20
     Everything seeds.
   - *Upstream draft:* section 11; nothing is posted.
-- **S7:** the doc says "Delivery is guaranteed if no error is returned".
-  The sweeps lose nil-returning SendReliable messages on slow links: 6 to 7
-  per 20 Gray or Everything seeds, the receiver's stream read timing out.
-  Counted. It will be classified with the baseline.
+- **S7: confirmed, a doc/contract mismatch with a real loss.**
+  - *The promise:* SendReliable's doc says "Delivery is guaranteed if no
+    error is returned".
+  - *The connection:* sendUserMsg opens a fresh TCP connection to the
+    target (`DialAddressTimeout`, TCPTimeout) and makes one `conn.Write`
+    of the label header, the userMsg type, the msgpack header and the
+    payload. It returns its result and closes. No reply is ever read.
+  - *What happens to the write:* `Write` returns nil as soon as the bytes
+    are in the sender's socket buffer.
+  - *The receiver:* `handleConn` gives the whole exchange one deadline,
+    TCPTimeout from accepting the connection, covering the label read and
+    the message read. If the bytes come later, it logs "failed to receive
+    and remove the stream label header: … i/o timeout" or "failed to
+    receive", closes, and the message is dropped. The sender has already
+    returned nil, and the reset its bytes draw arrives after that.
+  - *When bytes come late:*
+    - a lost segment: TCP retransmits after at least 200ms, doubling;
+      seen in Gray seed 9 on a 10%-loss link with TCPTimeout 200ms;
+    - a slow link;
+    - the sender stalling between connecting and writing (GC, CPU);
+    - the receiver stalling after accepting.
+
+    With the default timeouts (1s Local, 10s LAN) it takes several lost
+    segments in a row, or a long stall, but every one of these is inside
+    the fault contract.
+  - *Isolated:* `TestReliableLostAfterStall` (`-tags dstbugs`). A's
+    sending goroutine stalls for 2×TCPTimeout after connecting. Upstream,
+    SendReliable returns nil and B never gets the message, on 10 of 10
+    seeds.
+  - *Candidate fix* `fix-reliable-ack`: B writes a one-byte ack after
+    handing the message to its delegate, and SendReliable waits up to
+    TCPTimeout for it. With it, SendReliable reports an error on 10 of 10
+    seeds. As a wire change, upstream would gate it on the protocol
+    version. Correcting the doc alone would be the minimal fix.
+  - *Sweeps:* the harness counts such losses and logs each one with its
+    links and timeout. The baseline's counts go in section 12.
 - **S1, S2, S3, S6, S8, S9:** no dedicated test yet. C12 and C13 have
   plants modelled on S3's and S2's effects, and none fired in the default
   build so far.

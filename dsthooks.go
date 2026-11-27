@@ -16,6 +16,9 @@ type dstHooks struct {
 	// the local node declares it dead: after elapsed (on the local clock),
 	// with confirmations of k needed, the timer's bounds min and max.
 	declared func(m *Memberlist, name string, inc uint32, confirmations, k int, elapsed, min, max time.Duration)
+	// dialed runs in sendUserMsg (SendReliable) once the connection is
+	// made, before anything is written.
+	dialed func(m *Memberlist)
 }
 
 func (m *Memberlist) dstChanged(name string) {
@@ -33,5 +36,11 @@ func (m *Memberlist) dstRefuted(accused, inc uint32) {
 func (m *Memberlist) dstDeclared(name string, inc uint32, confirmations, k int, elapsed, min, max time.Duration) {
 	if h := m.config.dstHooks; h != nil && h.declared != nil {
 		h.declared(m, name, inc, confirmations, k, elapsed, min, max)
+	}
+}
+
+func (m *Memberlist) dstDialed() {
+	if h := m.config.dstHooks; h != nil && h.dialed != nil {
+		h.dialed(m)
 	}
 }

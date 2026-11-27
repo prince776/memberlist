@@ -270,6 +270,7 @@ func (c *cluster) checkDelivery(h *dsttest.Harness) error {
 		if clean {
 			return fmt.Errorf("C14: SendReliable %q returned nil, and %s never received it, though it stayed up and reachable", k, m.to)
 		}
+		h.Logf("memberlist: S7: SendReliable %q (%s -> %s at %v) returned nil, never delivered; links +%v/+%v, loss %.2f/%.2f, TCP timeout %v", k, m.from, m.to, m.at.Sub(c.start), fwd.Extra, back.Extra, fwd.Loss, back.Loss, conf.TCPTimeout)
 		h.Sometimes("SendReliable returned nil but the message was lost")
 	}
 	return nil

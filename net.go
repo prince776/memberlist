@@ -316,6 +316,8 @@ func (m *Memberlist) handleConn(conn net.Conn) {
 	case userMsg:
 		if err := m.readUserMsg(bufConn, dec); err != nil {
 			m.logger.Printf("[ERR] memberlist: Failed to receive user message: %s %s", err, LogConn(conn))
+		} else if bug("fix-reliable-ack") {
+			_, _ = conn.Write([]byte{1})
 		}
 	case pushPullMsg:
 		// Increment counter of pending push/pulls
@@ -990,6 +992,7 @@ func (m *Memberlist) sendUserMsg(a Address, sendBuf []byte) error {
 	defer func() {
 		_ = conn.Close()
 	}()
+	m.dstDialed()
 
 	bufConn := bytes.NewBuffer(nil)
 	if err := bufConn.WriteByte(byte(userMsg)); err != nil {
@@ -1011,7 +1014,14 @@ func (m *Memberlist) sendUserMsg(a Address, sendBuf []byte) error {
 	if bug("reliable-drops-tail") {
 		bufConn.Truncate(bufConn.Len() - 1)
 	}
-	return m.rawSendMsgStream(conn, bufConn.Bytes(), m.config.Label)
+	if err := m.rawSendMsgStream(conn, bufConn.Bytes(), m.config.Label); err != nil || !bug("fix-reliable-ack") {
+		return err
+	}
+	_ = conn.SetDeadline(m.world().Now().Add(m.config.TCPTimeout))
+	if _, err := io.ReadFull(conn, make([]byte, 1)); err != nil {
+		return fmt.Errorf("user message not acknowledged: %w", err)
+	}
+	return nil
 }
 
 // sendAndReceiveState is used to initiate a push/pull over a stream with a

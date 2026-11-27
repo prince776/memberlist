@@ -389,6 +389,9 @@ they are.
 | H9 | first full tier: C8 on Partitions/AgentOff seed 18 | a suspicion started at a third node cut off from the accused, then spread | any cut touching the accused or the suspecter excuses |
 | H10 | first full tier: Loss seed 2, "workload too slow" | C6 slept until D, which at WAN full scale outlasts the recovery phase | C6 polls |
 | H11 | first full tier: Gray/Everything seed 19 | 10M-step limit at t=15m | full tier gets 100M steps |
+| H12 | baseline: C13 in Crashes, Loss, AgentOff, Everything (9 seeds) | the watchdog held UpdateNode calls of processes crashed, killed or lost mid-call | skipped, but a call blocked for more than B before its process died still fails; counted ("C13 relaxed") |
+| H13 | baseline: C8 in Partitions seed 87 | memberlist merges push-pull's stale Dead as a suspicion, so an excused partition's declarations travel on for a push-pull interval | excuse window plus one push-pull interval; counted when it alone excuses ("C8 relaxed") |
+| H14 | baseline: C5 in AgentOff seed 97 | the D4 isolation limit counted on GossipToTheDeadTime (N3) | limit = the minimum suspicion timeout |
 | H8 | a node's workload never ran | the actions loop started before the fault phase and exited | wait for the fault phase |
 
 ## 7. Bugs suspected from reading the code (before any sweep)
@@ -487,6 +490,24 @@ memberlist's own tests only.
   restart-then-leave churn (a restart, then a leave 300ms later).
   Classified as out of what memberlist promises; C10 excludes such leaves
   and counts them.
+
+- **N3 (doc gap):** GossipToTheDeadTime's doc says "we will still try
+  to gossip to it. This gives it a chance to refute." The chance exists
+  only while a dead broadcast about the node is still queued.
+  - *Trigger:* a quiet cluster (no other broadcasts pending), and every
+    dead broadcast spent during the partition. Each is sent λ times to
+    random peers within a few gossip intervals.
+  - *What follows:* after the heal nothing reaches the side declared
+    dead. `gossip()` returns when nothing is queued, dead nodes aren't
+    probed, and push-pull picks live peers. Without an external Join
+    (Serf's reconnect), the split stays.
+  - *Seen:* the baseline's AgentOff seed 97. A 3.05s partition split 5
+    nodes 2/3 and both sides declared the other dead; 62s into recovery
+    they were still split.
+  - *Consequence for the checks:* a split heals on its own only from an
+    isolation shorter than the minimum suspicion timeout. D4's
+    "suspicion + GossipToTheDeadTime" was too generous, and the
+    coordinator accepted the correction.
 
 ## 8. Library gaps in go-dst-kit
 

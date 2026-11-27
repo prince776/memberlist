@@ -9,9 +9,15 @@ replayable from its seed.
 Base: upstream `master` at `5cd2c4b0fb09caea5de03aae1adb9c36374ef3e0`
 (2026-10-12, "Bump actions/upload-artifact (#385)").
 
-Status (2026-11-27): checkpoint 1 (this design) approved, with the
+Status (2026-11-28): checkpoint 1 (this design) approved, with the
 decisions in section 10. **Phase 1, the migration, is done** (section 3,
-"As built"); go-dst-kit's L1 to L4 are in progress.
+"As built"): upstream's full suite in Docker (golang:1.25) is identical on
+the base and the migrated tree, 143 pass and 2 skip each. go-dst-kit's L1
+to L4 are built and merged. **Phase 2, faults and checks, is built**
+(section 6, "As built"): C1 to C5 and C7 to C15, each caught by its own
+planted bug; C6 (completeness under permanent loss) is still to come. One
+upstream bug is confirmed so far (S4, section 7). The phase-4 baseline has
+not started.
 
 Method, in order (raft's lessons): 1. migrate onto a World; 2. model the
 faults inside memberlist's contract; 3. tests and checks, each shown to fail on
@@ -263,6 +269,124 @@ write delivered only through push-pull; seed in the gray envelope.
 Not hard checks (reported as counts): false-death rate and time to detect,
 per config, to compare Lifeguard settings.
 
+### As built (phase 2)
+
+Files: `dst_cluster_test.go` (cluster, per-seed knobs, processes),
+`dst_agent_test.go` (the Serf-like agent), `dst_workload_test.go`
+(workload and the Delegate/PingDelegate model), `dst_checks_test.go` (C1 to
+C5, C9 to C11, C14), `dst_accuracy_test.go` (C7, C8 and the envelope),
+`dst_test.go` (sweeps and the envelope report), `dst_bugs_test.go` (plants),
+`dst_s4_test.go` (S4). Hooks into memberlist go through `dsthooks.go`, an
+unexported `Config.dstHooks` (no API change, nil in production), wired in
+by `.dstmigrate/manual.py`, as are the plants:
+
+- `changed`: after a node-map entry changes or is reaped;
+- `refuted`: at each refutation;
+- `declared`: when a suspicion times out.
+
+Checks that read node maps run at each change rather than at every step:
+it is the same check, since nothing else writes the map, and it made the
+sweeps 5x faster.
+
+| # | As built | Plant (`-tags dstbugs`) | Caught |
+|---|---|---|---|
+| C1 | as designed (Dead and Left both terminal at one incarnation) | `alive-equal-inc` | 4 of 4 seeds |
+| C2 | as designed | `suspect-self` | 3 of 4 |
+| C3 | as designed | `refute-no-bump` | 4 of 4 |
+| C4 | as designed (`leftAt`, lowest incarnation a process of X left at) | `dead-as-left` | 1 of 4 |
+| C5 | timed from the start of recovery, bound B logged against the measured time; weakened under persistent gray (below) | `pushpull-skips-new` (the designed `refute-no-broadcast`, and a stuck-dead node, both healed by memberlist itself: a peer reaps the node after GossipToTheDeadTime and re-adds it as new. That is why C3 is a hook check of its own.) | 4 of 8 |
+| C7 | at the timer: elapsed ≥ max(min, max − (max−min)·log(c+1)/log(k+1)), less 1ms rounding and 0.2% clock rate | `suspicion-early` (the timer's first timeout halved) | 3 of 4 |
+| C8 | strict accuracy inside the envelope (below), checked at the end against the timeline | `false-deaths` (5% of acked probes suspect anyway, and a late timer kills a refuted node) | 1 of 9 |
+| C9 | as designed | `join-on-suspect` | 3 of 4 |
+| C10 | a process seen Left, then alive at a higher incarnation with no newer process. Counts only leaves at or above the name's highest incarnation so far (N2) | `merge-bumps-inc` (push-pull forges a refutation) | 3 of 4 |
+| C11 | LWW map converges after membership does, required only where links allow push-pull (below) | `pushpull-no-userstate` | 4 of 4 |
+| C12 | once Leave returns, the node holds itself Left | `leave-stale-inc` (Leave's dead message one incarnation old: S3's effect) | 2 of 4 |
+| C13 | once UpdateNode returns, the local meta is the new one; an UpdateNode still blocked after B fails | `update-stale-inc` (S2's effect) | 3 of 4 |
+| C14 | integrity (only made messages, only at the named node, a reliable one at most once); delivery of a nil-returning SendReliable only over links neither lossy nor slow, target up, not cut and same process for 2·TCPTimeout, no resets in the seed. Losses outside that are counted (S7) | `reliable-drops-tail` | 1 of 8 |
+| C15 | the ack payload names the probed node; strict with S4's candidate fix on, counted upstream | `ack-any-seq` | 1 of 4 |
+
+Plants run with the candidate fixes on, so a known upstream bug can't trip
+a check before the planted one does.
+
+**The accuracy envelope (C8, D5)** is the Lifeguard math over the seed's
+drawn links and machines. A seed is inside if the expected number of false
+deaths over the run is at most 1e-3, given:
+
+- the chance a probe of j by i fails every way: the direct ping (both UDP
+  directions, delays inside ProbeTimeout), the TCP fallback (protocol ≥ 3
+  on both, any segment loss or reset counted fatal) and all k indirect
+  probes;
+- the chance the suspicion then isn't refuted in time: all λ =
+  RetransmitMult·⌈log10(n+1)⌉ transmissions of the suspect or the
+  refutation lost, or the refutation's epidemic missing a node that holds
+  the suspicion (residue about e^(−λ·n/(n−1)·(1−p))).
+
+Relays and push-pull are ignored, so the envelope is conservative. Pauses,
+crashes, cuts and young or departed processes excuse a single declaration,
+from the timeline (L2).
+
+Two harness lessons shaped it:
+
+1. A first, cruder envelope ("most links good") failed on Gray seed 9. A
+   refutation with λ = 3 spent all three transmissions on a UDP-blocked
+   link and a 10%-loss link, which is Lifeguard behaving as designed.
+2. On Gray seed 19, a node on clean links missed a refutation that 28
+   random gossip sends never reached: the epidemic residue, about 1%
+   there. Hence its term.
+
+**Timeouts raised to the network, and the envelope (50 seeds per class,
+`DST_REPORT=1 go test -run TestDSTEnvelopeReport`, quick configuration):**
+
+| Class | Timeouts raised | Inside the envelope | Raised and inside | C5 weakened / not required | C11 not required |
+|---|---|---|---|---|---|
+| Network | 12 (24%) | 23 (46%) | 7 of 12 | 0 / 0 | 0 |
+| Gray | 0 | 16 (32%) | 0 of 0 | 0 / 1 | 4 |
+| Everything | 12 (24%) | 9 (18%) | 4 of 12 | 1 / 1 | 3 |
+| Smoke, Crashes, Partitions, Pauses (20 seeds) | 0 | 100% | | 0 / 0 | 0 |
+
+**What the raises are.** The harness raises ProbeTimeout to the seed's
+p99 RTT, 2·(MinLatency + 4.6·MeanLatency). It then raises ProbeInterval to
+at least 2·ProbeTimeout, and TCPTimeout to at least 5·RTT.
+
+**Why raises happen.** Raises happen only where Network's latency draws
+exceed the Local config's timeouts. That is memberlist's documented
+operating condition: ProbeTimeout ≥ RTT.
+
+**Raises don't push seeds out.** 58% of raised Network seeds are inside
+the envelope, against 46% of all Network seeds. Seeds fall outside on loss
+and gray links, not because of the raise.
+
+**Share inside the envelope.** Gray is at the D5 floor (32%) and
+Everything below it (18%), as compounding faults would put it. Widening
+the Gray draws, so more seeds are mild, is a go-dst-kit change and is
+proposed, not made (section 8).
+
+**C5 and C11 under persistent gray.** Slow links and slow machines outlast
+the faults, so some seeds stay out of contract in recovery. In those seeds
+a link is slower than ProbeTimeout, or a node runs protocol 2 with no TCP
+fallback, so probes keep failing.
+
+C5 then weakens to "the member set is right", and drops only if the
+recovery-phase model expects false deaths. Gray seed 48 expects 371:
+node5, on protocol 2, can never probe node6. C11 needs the links fast
+enough for push-pull (3 round trips within TCPTimeout) to connect the
+cluster. Its bound grows with that graph's diameter and minimum degree.
+Each such seed is logged and counted, and the table above shows how rare
+they are.
+
+**Harness lessons (none a memberlist finding):**
+
+| # | Symptom | Cause | Fix |
+|---|---|---|---|
+| H1 | Network seed 4: C5 after a 40ms latency spike | the Local config's 20ms ProbeTimeout against a 40ms one-way latency: out of the documented contract | timeouts raised to the network (above), counted |
+| H2 | C10 fired on every plant | the check tracked "everyone holds X left", which a fast restart invalidates | per-observer Left → alive at a higher incarnation, with leaves attributed by incarnation |
+| H3 | C15 fired in the default build | a real bug: S4 | counted upstream, strict with the fix |
+| H4 | C14 on a 254ms slow link | the receiver's stream read timed out: S7, not a broken promise of the harness's making | delivery required only over fast links |
+| H5 | C8 on Smoke seed 12, no faults | a process that had left and shut down kept its suspicion timer (N1) | declarations by shut-down processes ignored, counted |
+| H6 | C8 after a refutation never arrived | the envelope's model missed the retransmit limit and the epidemic residue | the model above |
+| H7 | C11 on Gray seed 20 | every push-pull of one node timed out on slow links | C11 conditioned on push-pull-capable links |
+| H8 | a node's workload never ran | the actions loop started before the fault phase and exited | wait for the fault phase |
+
 ## 7. Bugs suspected from reading the code (before any sweep)
 
 Written down on 2026-11-27, before any simulation ran, from the code and
@@ -280,6 +404,50 @@ memberlist's own tests only.
 | S8 | Refutations are queued under the key `me.Addr.String()` while other broadcasts about the node use its name, so a refute doesn't invalidate a queued name-keyed alive or dead about itself (both keep being gossiped). Harmless while incarnations order them; noted as a smell. | Low | Possibly via C1/C10. |
 | S9 | A push-pull arriving between `newMemberlist` starting its listeners and `setAlive` can create the local node's entry from the remote's view (state Dead, remote's meta); harmless with the same address, but with a changed address `setAlive` hits "Conflicting address" and the node starts with itself not alive. | Low (address changes are out for now) | Later scenario. |
 
+### Status after phase 2
+
+- **S4: confirmed, a real upstream bug.**
+  - *Seen:* in a sweep (TestDSTEverything seed 14 completed a probe of
+    node3 with node2's ack).
+  - *Isolated:* `TestStaleAckAfterRestart` (`-tags dstbugs`). A pings B
+    while B is paused. A is killed and restarted, and its new process
+    pings C, which runs no memberlist at all. B resumes and acks the old
+    ping, with the same sequence number, 1.
+  - *Upstream:* A's Ping of C succeeds on 10 of 10 seeds.
+  - *With the candidate fix* `fix-random-seq` (sequence numbers start at
+    random): 0 of 10.
+  - *Effect:* a dead or absent node looks alive for a probe. Lifeguard
+    tolerates one such probe, but it delays failure detection, and it
+    happens with any restart quicker than a peer's pause.
+  - *Frequency:* in the quick sweeps it occurs about once per 20
+    Everything seeds.
+  - *Upstream draft:* to be written here after the baseline; nothing is
+    posted.
+- **S7:** the doc says "Delivery is guaranteed if no error is returned".
+  The sweeps lose nil-returning SendReliable messages on slow links: 6 to 7
+  per 20 Gray or Everything seeds, the receiver's stream read timing out.
+  Counted. It will be classified with the baseline.
+- **S1, S2, S3, S6, S8, S9:** no dedicated test yet. C12 and C13 have
+  plants modelled on S3's and S2's effects, and none fired in the default
+  build so far.
+- **N1 (note, not a bug yet):**
+  - *Seen:* after `Shutdown`, a process's suspicion timers still fire.
+    They mark nodes dead in its own map and log "Marking X as failed", and
+    an in-flight probe goroutine runs to its end.
+  - *Doc:* "Shutdown will stop any background maintenance of network
+    activity". Its sends do fail ("use of closed network connection"), so
+    nothing reaches the network.
+  - *Open:* it can still deliver EventDelegate callbacks after Shutdown.
+    To check against the docs before classifying.
+- **N2 (documented-shape limitation):** incarnations aren't persisted. A
+  new process that leaves before it caught up with its predecessor's
+  incarnation can be overridden by the predecessor's alive, still in
+  gossip or in another node's push-pull. Peers then see it alive, and
+  later failed rather than left. Found under the harness's fast
+  restart-then-leave churn (a restart, then a leave 300ms later).
+  Classified as out of what memberlist promises; C10 excludes such leaves
+  and counts them.
+
 ## 8. Library gaps in go-dst-kit
 
 In `~/projects/go-dst-kit-memberlist` (branch `adopt/memberlist`), each
@@ -293,6 +461,7 @@ generic, composable and tested with laws; nothing memberlist-specific.
 | L4 | **UDP-only blackholes** on some links (a firewall or security group dropping UDP while TCP flows), as a Gray share. | memberlist's TCP fallback ping exists for this case. | Recommended, small |
 | L5 | Datagrams above an MTU are fragmented, each fragment lost independently. | Users raise `UDPBufferSize`; big compound gossip packets would be lost more. | Later |
 | L6 | dstmigrate gaps found while migrating. | As with raft (11 gaps) and rosedb. | As found |
+| L7 | Proposed, not built: **milder Gray draws more often** (e.g. a share of Gray seeds with only one or two of slow links, lossy links, UDP blocks, slow machines), so more seeds sit inside an accuracy envelope (D5: Gray is at 32%). | Strict accuracy checks need seeds where gray failure is present but survivable. | For the coordinator |
 
 Not needed: a swarm time scale (the config's time scale does it, section 4),
 disk or fault-point work.
@@ -311,6 +480,14 @@ disk or fault-point work.
   `fix("...")` switch on, in the `dstbugs` build so the default build stays
   green.
 - Sweeps longer than about 5 minutes are announced to the coordinator first.
+
+As built: the quick tier is `go test -run '^TestDST(Smoke|Crashes|Partitions|Network|Pauses|Gray|Everything)$' .`
+(Local base, s ≤ 1/5, 20 seeds each, 1 to 2 minutes at GOMAXPROCS=4), and
+`go test -tags dstbugs -run '^(TestDSTChecksCatchBugs|TestStaleAckAfterRestart)$' .`
+(about 40s). Replay: `go test -run '^TestDSTGray$' -dst.seed=N -dst.v .`.
+Build against go-dst-kit through an uncommitted `go.work`
+(`use . ../go-dst-kit-memberlist`). Upstream's tests need 127.0.0.N aliases,
+so locally only some run; the full suite runs in Docker at checkpoints.
 
 ## 10. Decisions
 

@@ -421,8 +421,7 @@ memberlist's own tests only.
     happens with any restart quicker than a peer's pause.
   - *Frequency:* in the quick sweeps it occurs about once per 20
     Everything seeds.
-  - *Upstream draft:* to be written here after the baseline; nothing is
-    posted.
+  - *Upstream draft:* section 11; nothing is posted.
 - **S7:** the doc says "Delivery is guaranteed if no error is returned".
   The sweeps lose nil-returning SendReliable messages on slow links: 6 to 7
   per 20 Gray or Everything seeds, the receiver's stream read timing out.
@@ -437,8 +436,13 @@ memberlist's own tests only.
   - *Doc:* "Shutdown will stop any background maintenance of network
     activity". Its sends do fail ("use of closed network connection"), so
     nothing reaches the network.
-  - *Open:* it can still deliver EventDelegate callbacks after Shutdown.
-    To check against the docs before classifying.
+  - *Callbacks after Shutdown:* yes, by the code. A pending timer runs
+    deadNode, which calls `Events.NotifyLeave` after Shutdown returned.
+    With `ChannelEventDelegate`, which "will block until an event can be
+    sent", a user who stops reading at Shutdown leaves that goroutine
+    blocked for good, holding the node lock. No doc promises otherwise, so
+    it's a doc gap of minor severity. The sweeps count it ("N1: an event
+    delivered after Shutdown").
 - **N2 (documented-shape limitation):** incarnations aren't persisted. A
   new process that leaves before it caught up with its predecessor's
   incarnation can be overridden by the predecessor's alive, still in
@@ -537,3 +541,44 @@ Approved by the coordinator, 2026-11-27:
   all of ≥2 relays failing ~4%, TCP fallback failing ~1%, no refutation
   before the minimum suspicion time ~1e-3), so a few hundred probes per seed
   keep false failures near 1e-5 per seed.
+
+## 11. Upstream drafts (not posted)
+
+Drafts only. Nothing goes to hashicorp/memberlist from this work.
+
+### S4: an ack meant for a node's previous process completes its new process's probe
+
+**Summary.** `ackResp` carries only a sequence number. A process's
+sequence numbers start at 0 (`Memberlist.sequenceNum`), so after a quick
+restart a delayed ack for one of the previous process's probes matches the
+new process's probe with the same number. If that probe is of another
+node, the other node is reported alive: `Ping` returns success, and
+`probeNode` skips the suspicion, though the probed node may be dead.
+
+**Reproduction.** `TestStaleAckAfterRestart` in
+`prince776/memberlist@dst`, `dst_s4_test.go`, using go-dst-kit's simulated
+network, so it is deterministic per seed. Three machines:
+
+1. A pings B while B is paused (a GC or VM stall). The ping waits in B's
+   socket.
+2. A's process is killed and restarted.
+3. The new process pings C, a host with no memberlist running.
+4. B resumes and acks the old ping, sequence number 1.
+
+On upstream, A's `Ping` of C succeeds on 10 of 10 seeds. With the
+candidate fix, it fails on all 10, as it must.
+
+**How often.** In randomized simulation (crashes, kills, pauses,
+partitions, loss, gray links), a probe completed by another node's ack
+occurs about once per 20 seeds of the combined fault class.
+
+**Impact.** A failed node can look alive for a probe interval, delaying its
+detection. Lifeguard tolerates a single missed suspicion, so the effect is
+one round of delay, not a stuck member. Indirect-probe relays (their own
+sequence numbers) have the same exposure.
+
+**Candidate fix.** Start each process's sequence number at a random value
+(`m.sequenceNum = rand.Uint32()` in `newMemberlist`), making a collision
+across restarts about 2^-32 per stale ack. A stronger fix would bind the
+ack to the probed node (echo the target's name in `ackResp`), but that is
+a wire change.

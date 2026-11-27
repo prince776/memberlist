@@ -281,6 +281,9 @@ func (c *cluster) run(w *dst.World, nd *node) {
 // onEvent is C9 as events arrive: per process, Join and Leave alternate
 // for each node, starting with Join, and Update only comes for a member.
 func (c *cluster) onEvent(a *agent, t NodeEventType, n *Node) {
+	if a.ml != nil && a.ml.hasShutdown() {
+		c.h.Sometimes("N1: an event delivered after Shutdown")
+	}
 	member := a.members[n.Name]
 	switch {
 	case t == NodeJoin && member:

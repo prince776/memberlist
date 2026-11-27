@@ -9,8 +9,9 @@ replayable from its seed.
 Base: upstream `master` at `5cd2c4b0fb09caea5de03aae1adb9c36374ef3e0`
 (2026-10-12, "Bump actions/upload-artifact (#385)").
 
-Status (2026-11-27): **checkpoint 1, design proposal. Nothing is built yet.**
-Waiting for approval before migrating.
+Status (2026-11-27): checkpoint 1 (this design) approved, with the
+decisions in section 10. **Phase 1, the migration, is done** (section 3,
+"As built"); go-dst-kit's L1 to L4 are in progress.
 
 Method, in order (raft's lessons): 1. migrate onto a World; 2. model the
 faults inside memberlist's contract; 3. tests and checks, each shown to fail on
@@ -129,6 +130,34 @@ map range is a metrics gauge), so no map-order shim is needed.
   virtual time after the rewrite.
 - **Upstream suite on the real World.** It needs 127.0.0.x loopback aliases
   (`make subnet`, which uses `sudo ifconfig` on macOS). See decision D1.
+
+### As built (phase 1)
+
+- `.dstmigrate/run.sh` re-runs everything from `5cd2c4b`: dstmigrate
+  (`-world 'Memberlist=$.world(),NetTransport=$.world(),...'`), then
+  `.dstmigrate/manual.py`. Build against go-dst-kit through an uncommitted
+  `go.work` (`use . ../go-dst-kit-memberlist`).
+- `m.world()` and `t.world()` return `Config.World` /
+  `NetTransportConfig.World`, else the real World: upstream's tests build
+  `Memberlist{...}` and `NetTransport{...}` literals directly.
+- Public API unchanged: `Transport` and `ChannelEventDelegate` keep their
+  native channels (their tests receive through `dst.RecvOnly`);
+  `WorldTransport` (`PacketChan`, `StreamChan`) is the optional extension.
+- `encryptPayload` keeps its signature (real World nonces);
+  `encryptPayloadRand` takes the World's `dst.CryptoReader`.
+- Random helpers (`randomOffset`, `shuffleNodes`, `kRandomNodes`,
+  `moveDeadNodes`) and `newSuspicion` take the World.
+- Adapting memberlist found three gaps in dstmigrate, fixed and tested in
+  go-dst-kit (`adopt/memberlist`): `nil` passed for a channel parameter;
+  `nil` channel fields and elements in composite literals; math/rand/v2's
+  generic `rand.N` and `crypto/rand.Reader` (left alone, they silently
+  kept global randomness and broke replay), and now any rand function with
+  no World equivalent is reported.
+- Upstream's suite on the real World, this machine (no loopback aliases),
+  `-skip TestMemberList_ResolveAddr_TCP_First` (a TCP DNS lookup that
+  hangs here): the migrated tree and `5cd2c4b` agree test by test, 66 pass
+  and the same 76 fail binding 127.0.0.x. The full run in Docker is the
+  checkpoint gate (D1).
 
 ## 4. Configurations drawn per seed
 
@@ -283,7 +312,34 @@ disk or fault-point work.
   green.
 - Sweeps longer than about 5 minutes are announced to the coordinator first.
 
-## 10. Open decisions
+## 10. Decisions
+
+Approved by the coordinator, 2026-11-27:
+
+- **D1** Docker (`golang:1.25`) for upstream's suite, at checkpoints only
+  (after the migration, before each merge), announced like a long sweep;
+  everyday: compare the migrated suite's failures with the unmigrated
+  baseline.
+- **D2** Optional `WorldTransport`; `Transport` unchanged.
+- **D3** Build L1, L3, L4 in the worktree, laws tested both ways, existing
+  seeds unchanged with the features off (own streams, draws last). L2 with
+  a minimal API, reviewed first: `m.Downtime()`, `m.Pauses()`, `m.Slow()`,
+  `h.Cut(from, to)`, `h.Link(from, to)`, `Interval{From, To}` (To zero
+  while open), proven faithful both ways (`[timeline-is-faithful]`).
+- **D4** The Serf-like agent is harness, not system under test: minimal,
+  modelling only what Serf documents (retry-join; reconnect to failed
+  members at Serf's default interval and timeout, drawn per seed).
+  Convergence after long partitions depends on it; checks for partitions
+  shorter than suspicion + `GossipToTheDeadTime` must hold with it off, so
+  some seeds run without it. No reported bug may depend on a quirk of it.
+- **D5** Strict accuracy only inside the per-seed envelope (derived from
+  the Lifeguard math), counts outside; report the share of seeds inside;
+  under about 30%, widen the gray draws, or the check is near vacuous.
+- S7 (`SendReliable`): check the doc's exact wording before calling it a
+  bug; "delivered to the peer's socket" may be all TCP promises.
+
+### Originally proposed (for the record)
+
 
 - **D1. Upstream suite on the real World.** It needs loopback aliases
   127.0.0.2+ (`make subnet` runs `sudo ifconfig lo0 alias ...` on macOS; not

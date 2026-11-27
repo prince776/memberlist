@@ -170,6 +170,8 @@ type node struct {
 	ml       *Memberlist // the current process's, set at boot (stale while down)
 	agent    *agent      // the current process's agent
 	boot     int         // process number, counting every start
+	shut     bool        // the process left and shut down; a new one is coming
+	started  time.Time   // when the current process started (true time)
 }
 
 // cluster is one seed's simulated cluster.
@@ -186,6 +188,19 @@ type cluster struct {
 	leftAt map[string]uint32 // the lowest incarnation at which some process of a node left (C4)
 
 	last map[procKey]view // C1: what each process last held about each node
+
+	leaves         map[string]map[uint32][]int // C10: each node's leaves: incarnation -> the processes that left at it
+	allKnew        map[string]int              // C10: every running node held it left, while that process was the latest
+	writes         map[string]write            // C11: every user write made, by value
+	msgs           map[string]*sent            // C14: every message sent
+	pendingUpdates map[*agent]time.Time        // C13: UpdateNode calls in progress
+
+	declared []declaration     // C8: every suspicion that timed out
+	maxInc   map[string]uint32 // C10: the highest incarnation any process of a node held for itself
+	start    time.Time         // the run's start (true time)
+	runFor   time.Duration     // fault and recovery phases (C8's envelope)
+
+	fUpdate, fWrites, fMessages, fLeave bool // workload features
 }
 
 func nodeIP(i int) string { return fmt.Sprintf("10.0.0.%d", i+1) }
@@ -196,7 +211,9 @@ func newCluster(h *dsttest.Harness, spec clusterSpec) *cluster {
 	if n == 0 {
 		n = 1 + h.World().Rand().Stream("memberlist size").IntN(9)
 	}
-	c := &cluster{h: h, spec: spec, k: drawKnobs(h, spec, n), byName: map[string]*node{}, leftAt: map[string]uint32{}, last: map[procKey]view{}}
+	c := &cluster{h: h, spec: spec, k: drawKnobs(h, spec, n), byName: map[string]*node{}, leftAt: map[string]uint32{}, last: map[procKey]view{},
+		leaves: map[string]map[uint32][]int{}, writes: map[string]write{}, msgs: map[string]*sent{}, pendingUpdates: map[*agent]time.Time{}, start: h.World().Now(), maxInc: map[string]uint32{}}
+	c.fUpdate, c.fWrites, c.fMessages, c.fLeave = h.Feature("meta updates"), h.Feature("user writes"), h.Feature("messages"), h.Feature("leaves")
 	h.Logf("memberlist: %d nodes, %v", n, c.k)
 	if probe := c.k.config(nil, "x", "10.0.0.1", 0); probe.ProbeTimeout == c.k.rtt99 {
 		h.Sometimes("probe timeout raised to the network's p99 RTT")
@@ -230,13 +247,19 @@ func (c *cluster) addrs(except *node) []string {
 // run is one boot of a node's process: memberlist and its agent.
 func (c *cluster) run(w *dst.World, nd *node) {
 	nd.boot++
-	nd.ml = nil
+	nd.ml, nd.shut, nd.started = nil, false, c.h.World().Now()
+	c.h.Logf("memberlist: %s process %d starts", nd.name, nd.boot)
 	a := &agent{c: c, nd: nd, boot: nd.boot, failed: map[string]string{}, members: map[string]bool{}}
 	nd.agent = a
 	conf := c.k.config(w, nd.name, nd.ip, nd.i)
 	conf.Events = a
+	d := newDelegate(a)
+	conf.Delegate, conf.Ping = d, d
 	conf.dstHooks = &dstHooks{
 		changed: func(m *Memberlist, name string) { c.onChange(a, m, name) },
+		declared: func(m *Memberlist, name string, inc uint32, conf, k int, elapsed, min, max time.Duration) {
+			c.onDeclared(a, name, inc, conf, k, elapsed, min, max)
+		},
 		refuted: func(m *Memberlist, accused, inc uint32) {
 			// C3: a refutation beats the accusation.
 			c.h.Sometimes("a node refuted an accusation")
@@ -252,6 +275,7 @@ func (c *cluster) run(w *dst.World, nd *node) {
 	}
 	a.ml, nd.ml = ml, ml
 	c.agent(w, a)
+	w.GoNamed("actions", func() { c.actions(w, a, d) })
 }
 
 // onEvent is C9 as events arrive: per process, Join and Leave alternate
@@ -277,5 +301,22 @@ func (c *cluster) onEvent(a *agent, t NodeEventType, n *Node) {
 
 // running is the nodes whose process is up.
 func (c *cluster) running() []*node {
-	return slices.DeleteFunc(slices.Clone(c.nodes), func(n *node) bool { return n.m.Dead() || n.ml == nil })
+	return slices.DeleteFunc(slices.Clone(c.nodes), func(n *node) bool { return n.m.Dead() || n.ml == nil || n.shut })
+}
+
+// leaver is the process of name whose leave a Left at incarnation inc
+// comes from: the earliest that left at inc, else at the closest below it
+// (conservatively early: a later process then counts as new); 0 if none.
+func (c *cluster) leaver(name string, inc uint32) int {
+	best, bestInc := 0, uint32(0)
+	for i, boots := range c.leaves[name] {
+		if i > inc || i < bestInc {
+			continue
+		}
+		b := slices.Min(boots)
+		if i > bestInc || best == 0 || b < best {
+			best, bestInc = b, i
+		}
+	}
+	return best
 }

@@ -78,6 +78,9 @@ func newSuspicion(w *dst.World, from string, k int, min time.Duration, max time.
 	if k < 1 {
 		timeout = min
 	}
+	if bug("suspicion-early") {
+		timeout /= 2
+	}
 	s.timer = w.AfterFunc(timeout, s.timeoutFn)
 
 	// Capture the start time right after starting the timer above so

@@ -55,6 +55,7 @@ func (c *cluster) converged() error {
 // they can be tightened with evidence rather than guessed.
 type bounds struct {
 	converge time.Duration // B: recovery start to a converged cluster
+	states   time.Duration // then to converged user state: push-pull rounds
 }
 
 func (c *cluster) bounds() bounds {
@@ -69,7 +70,7 @@ func (c *cluster) bounds() bounds {
 	retry := time.Duration(float64(30*time.Second) * c.k.scale)
 	join := time.Duration(n) * conf.TCPTimeout // a join tries every address in turn
 	b := probeRound + suspicion + conf.GossipToTheDeadTime + 2*max(c.k.reconnect, retry) + 2*pushPull + 2*join + time.Second
-	return bounds{converge: b}
+	return bounds{converge: b, states: 3*pushPull + 2*join + time.Second}
 }
 
 // checkConvergence is C5 as a timed check: from the start of the
@@ -92,11 +93,34 @@ func (c *cluster) checkConvergence(h *dsttest.Harness) {
 				h.Logf("memberlist: converged %v after the faults stopped (bound %v)", took, b.converge)
 				c.convergedIn = took
 				h.Sometimes("cluster converged")
+				c.checkStates(h, w, b)
 				return
 			}
 			if w.Since(start) > b.converge {
+				if why := c.flapping(); why != "" {
+					// Persistent gray failure, out of contract: suspicions go
+					// on after the faults. C5 weakens to the right member set,
+					// and drops if false deaths are expected even then.
+					if c.membersRight() == nil {
+						h.Logf("memberlist: members right but not all alive %v after the faults stopped (%s): %v", b.converge, why, err)
+						h.Sometimes("C5 weakened: suspicions go on after the faults")
+						return
+					}
+					if e, worst := c.deaths(true, b.converge); e > 1e-3 {
+						h.Logf("memberlist: C5 not required: %.3g false deaths expected in recovery, most from %s (%s): %v", e, worst, why, c.membersRight())
+						h.Sometimes("C5 not required: false deaths go on after the faults")
+						return
+					}
+				}
+				c.logLinks()
 				h.Failf("C5: not converged %v after the faults stopped: %v", b.converge, err)
 				return
+			}
+			for a, t := range c.pendingUpdates {
+				if w.Since(t) > b.converge && w.Since(start) > b.converge/2 {
+					h.Failf("C13: %s (boot %d): UpdateNode has been blocked since %v", a.nd.name, a.boot, t)
+					return
+				}
 			}
 			w.Sleep(step)
 		}
@@ -117,8 +141,9 @@ func rank(s NodeStateType) int {
 
 // view is what one process holds about one node.
 type view struct {
-	inc   uint32
-	state NodeStateType
+	inc    uint32
+	state  NodeStateType
+	leaver int // held Left: the process of the node that had left
 }
 
 // procKey names one process (node and boot) and a node it holds.
@@ -143,7 +168,24 @@ func (c *cluster) onChange(a *agent, m *Memberlist, name string) {
 		}
 		return
 	}
-	v := view{s.Incarnation, s.State}
+	if name == a.nd.name {
+		c.maxInc[name] = max(c.maxInc[name], s.Incarnation)
+	}
+	v := view{inc: s.Incarnation, state: s.State}
+	if s.State == StateLeft {
+		v.leaver = c.leaver(name, s.Incarnation)
+	}
+	if p, seen := c.last[k]; seen && p.state == StateLeft {
+		// C10: a left node comes back only as a new process. Alive at a
+		// higher incarnation passes C1; from no new process it is a ghost.
+		// (At the same or a lower one, C1 reports it.)
+		if s.State == StateAlive && s.Incarnation > p.inc && c.byName[name] != nil && c.byName[name].boot <= p.leaver {
+			c.h.Failf("C10: %s held %s left (process %d left), and now holds it alive at incarnation %d with no new process of it (latest %d)", who, name, p.leaver, s.Incarnation, c.byName[name].boot)
+		}
+		if s.State == StateAlive {
+			c.h.Sometimes("a left node came back as a new process")
+		}
+	}
 	if p, seen := c.last[k]; seen {
 		terminalSwap := rank(v.state) == 2 && rank(p.state) == 2 && v.state != p.state
 		if v.inc < p.inc || v.inc == p.inc && (rank(v.state) < rank(p.state) || terminalSwap) {
@@ -162,4 +204,182 @@ func (c *cluster) onChange(a *agent, m *Memberlist, name string) {
 	if member := !s.DeadOrLeft(); member != a.members[name] {
 		c.h.Failf("C9: %s holds %s %s, but its events say member %v", who, name, s.State.metricsString(), a.members[name])
 	}
+}
+
+// statesConverged is C11: every running process holds the same user state.
+func (c *cluster) statesConverged() error {
+	up := c.running()
+	if len(up) == 0 {
+		return nil
+	}
+	ref := up[0].agent.delegate
+	for _, n := range up[1:] {
+		d := n.agent.delegate
+		for k, v := range ref.state {
+			if d.state[k] != v {
+				return fmt.Errorf("%s holds %s=%v, %s holds %v", up[0].name, k, v, n.name, d.state[k])
+			}
+		}
+		for k, v := range d.state {
+			if _, ok := ref.state[k]; !ok {
+				return fmt.Errorf("%s holds %s=%v, %s doesn't have it", n.name, k, v, up[0].name)
+			}
+		}
+	}
+	return nil
+}
+
+// checkDelivery is C14's delivery half, at the end: a SendReliable that
+// returned nil to a process that stayed up, kept its boot and wasn't cut
+// off from the sender for two TCP timeouts after the send, over links
+// neither lossy nor slow (added latency under half the TCP timeout), with
+// no random connection resets in the seed, was delivered. Otherwise a loss
+// is only counted: S7, SendReliable returns once the bytes are written,
+// and a receiver that times out reading them drops the message.
+func (c *cluster) checkDelivery(h *dsttest.Harness) error {
+	conf := c.k.config(nil, "x", "10.0.0.1", 0)
+	sw := h.Swarm()
+	keys := make([]string, 0, len(c.msgs))
+	for k := range c.msgs {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		m := c.msgs[k]
+		if !m.reliable || !m.ok || m.got > 0 {
+			continue
+		}
+		to, from := c.byName[m.to], c.byName[m.from]
+		end := m.at.Add(2 * conf.TCPTimeout)
+		fwd, back := h.Link(from.ip, to.ip), h.Link(to.ip, from.ip)
+		fastLinks := fwd.Loss == 0 && back.Loss == 0 && fwd.Extra < conf.TCPTimeout/2 && back.Extra < conf.TCPTimeout/2
+		clean := sw.ResetProb == 0 && sw.HealResetProb == 0 && fastLinks && to.boot == m.toBoot &&
+			!overlaps(to.m.Downtime(), m.at, end) && !overlaps(h.Cut(from.ip, to.ip), m.at, end) && !overlaps(h.Cut(to.ip, from.ip), m.at, end)
+		if clean {
+			return fmt.Errorf("C14: SendReliable %q returned nil, and %s never received it, though it stayed up and reachable", k, m.to)
+		}
+		h.Sometimes("SendReliable returned nil but the message was lost")
+	}
+	return nil
+}
+
+// overlaps reports whether any interval meets [from, to].
+func overlaps(iv []dsttest.Interval, from, to time.Time) bool {
+	for _, i := range iv {
+		if i.From.After(to) {
+			continue
+		}
+		if i.To.IsZero() || !i.To.Before(from) {
+			return true
+		}
+	}
+	return false
+}
+
+// checkStates is C11 once membership converged: the user states converge
+// within a few push-pull rounds (and C13's watchdog: no UpdateNode left
+// blocked).
+func (c *cluster) checkStates(h *dsttest.Harness, w *dst.World, b bounds) {
+	start := w.Now()
+	limit, why := c.statesBound(b)
+	if why != "" {
+		c.logLinks()
+		h.Logf("memberlist: user state convergence not required: %s", why)
+		h.Sometimes("user state convergence not required: slow links break push-pull")
+		return
+	}
+	for {
+		err := c.statesConverged()
+		if err == nil {
+			h.Sometimes("user state converged")
+			break
+		}
+		if w.Since(start) > limit {
+			c.logLinks()
+			h.Failf("C11: user state not converged %v after membership did: %v", limit, err)
+			return
+		}
+		w.Sleep(10 * time.Millisecond)
+	}
+	for a, t := range c.pendingUpdates {
+		if w.Since(t) > b.converge {
+			h.Failf("C13: %s (boot %d): UpdateNode has been blocked since %v", a.nd.name, a.boot, t)
+		}
+	}
+}
+
+// statesBound is C11's bound, or why C11 doesn't hold for the seed. User
+// state converges only by push-pull (gossip of a write is best effort), a
+// TCP exchange that must finish within TCPTimeout; slow links stay slow in
+// recovery. Over the links fast enough for it (3 round trips inside the
+// timeout), the cluster must be connected; then each round a node picks a
+// random peer, a fast one with chance at least minDeg/(n-1), and the state
+// crosses the graph's diameter d: 2 + 3·d·⌈(n-1)/minDeg⌉ rounds.
+func (c *cluster) statesBound(b bounds) (time.Duration, string) {
+	conf := c.k.config(nil, "x", "10.0.0.1", 0)
+	up := c.running()
+	n := len(up)
+	if n < 2 {
+		return b.states, ""
+	}
+	fast := func(x, y *node) bool {
+		rt := c.h.Link(x.ip, y.ip).Extra + c.h.Link(y.ip, x.ip).Extra + c.k.rtt99
+		return 3*rt < conf.TCPTimeout
+	}
+	minDeg, diam := n, 0
+	for _, x := range up {
+		deg := 0
+		for _, y := range up {
+			if x != y && fast(x, y) {
+				deg++
+			}
+		}
+		minDeg = min(minDeg, deg)
+		// BFS from x over fast links.
+		dist := map[*node]int{x: 0}
+		q := []*node{x}
+		for len(q) > 0 {
+			u := q[0]
+			q = q[1:]
+			for _, v := range up {
+				if _, seen := dist[v]; !seen && v != u && fast(u, v) {
+					dist[v] = dist[u] + 1
+					q = append(q, v)
+				}
+			}
+		}
+		if len(dist) < n {
+			return 0, fmt.Sprintf("%s reaches %d of %d running nodes over links fast enough for push-pull (TCP timeout %v)", x.name, len(dist), n, conf.TCPTimeout)
+		}
+		for _, d := range dist {
+			diam = max(diam, d)
+		}
+	}
+	rounds := 2 + 3*diam*((n-1+minDeg-1)/minDeg)
+	pushPull := pushPullScale(conf.PushPullInterval, len(c.nodes))
+	return time.Duration(rounds)*pushPull + b.states - 3*pushPull, ""
+}
+
+// membersRight is C5's weaker form: every running node holds exactly the
+// running nodes as members (alive or suspect).
+func (c *cluster) membersRight() error {
+	up := c.running()
+	var want []string
+	for _, n := range up {
+		want = append(want, n.name)
+	}
+	slices.Sort(want)
+	for _, n := range up {
+		var got []string
+		for name, s := range n.ml.nodeMap {
+			if !s.DeadOrLeft() {
+				got = append(got, name)
+			}
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			return fmt.Errorf("%s sees members %v, want %v", n.name, got, want)
+		}
+	}
+	return nil
 }

@@ -444,6 +444,11 @@ func (m *Memberlist) probeNode(node *nodeState) {
 		switch sel5 {
 		case 1:
 			v := sel5v1
+			if v.Complete && bug("false-deaths") && m.world().Rand().IntN(20) == 0 {
+				s := suspect{Incarnation: node.Incarnation, Node: node.Name, From: m.config.Name}
+				m.suspectNode(&s)
+				return
+			}
 			if v.Complete {
 				if m.config.Ping != nil {
 					rtt := v.Timestamp.Sub(sent)
@@ -980,6 +985,9 @@ func (m *Memberlist) setAckHandler(seqNo uint32, ackFn func([]byte, time.Time), 
 // Invokes an ack handler if any is associated, and reaps the handler immediately
 func (m *Memberlist) invokeAckHandler(ack ackResp, timestamp time.Time) {
 	m.ackLock.Lock()
+	if _, prev := m.ackHandlers[ack.SeqNo-1]; bug("ack-any-seq") && prev {
+		ack.SeqNo--
+	}
 	ah, ok := m.ackHandlers[ack.SeqNo]
 	delete(m.ackHandlers, ack.SeqNo)
 	m.ackLock.Unlock()
@@ -1328,7 +1336,7 @@ func (m *Memberlist) suspectNode(s *suspect) {
 
 		m.nodeLock.Lock()
 		state, ok := m.nodeMap[s.Node]
-		timeout := ok && state.State == StateSuspect && state.StateChange.Equal(changeTime)
+		timeout := ok && (state.State == StateSuspect && state.StateChange.Equal(changeTime) || bug("false-deaths") && state.State == StateAlive)
 		if timeout {
 			d = &dead{Incarnation: state.Incarnation, Node: state.Name, From: m.config.Name}
 		}
@@ -1341,6 +1349,7 @@ func (m *Memberlist) suspectNode(s *suspect) {
 
 			m.logger.Printf("[INFO] memberlist: Marking %s as failed, suspect timeout reached (%d peer confirmations)",
 				state.Name, numConfirmations)
+			m.dstDeclared(d.Node, d.Incarnation, numConfirmations, k, m.world().Since(changeTime), min, max)
 
 			m.deadNode(d)
 		}
@@ -1421,6 +1430,9 @@ func (m *Memberlist) mergeState(remote []pushNodeState) {
 		case StateAlive:
 			if _, known := m.nodeMap[r.Name]; bug("pushpull-skips-new") && !known {
 				continue
+			}
+			if bug("merge-bumps-inc") && r.Name != m.config.Name {
+				r.Incarnation++
 			}
 			a := alive{
 				Incarnation: r.Incarnation,

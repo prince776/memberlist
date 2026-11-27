@@ -235,6 +235,9 @@ func newMemberlist(conf *Config) (*Memberlist, error) {
 		logger:               logger,
 		metricLabels:         conf.MetricLabels,
 	}
+	if bug("fix-random-seq") {
+		m.sequenceNum = w.Rand().Uint32()
+	}
 	m.broadcasts.NumNodes = func() int {
 		return m.estNumNodes()
 	}
@@ -547,6 +550,9 @@ func (m *Memberlist) UpdateNode(timeout time.Duration) error {
 		Meta:        meta,
 		Vsn:         m.config.BuildVsnArray(),
 	}
+	if bug("update-stale-inc") {
+		a.Incarnation = 0
+	}
 	notifyCh := dst.MakeChan[struct{}](m.world(), 0)
 	m.aliveNode(&a, notifyCh, true)
 
@@ -682,6 +688,9 @@ func (m *Memberlist) Leave(timeout time.Duration) error {
 		m.nodeLock.Lock()
 		state, ok := m.nodeMap[m.config.Name]
 		incarnation := state.Incarnation
+		if bug("leave-stale-inc") {
+			incarnation--
+		}
 		name := state.Name
 		m.nodeLock.Unlock()
 		if !ok {

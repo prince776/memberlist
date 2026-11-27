@@ -32,6 +32,8 @@ type agent struct {
 	ml      *Memberlist
 	failed  map[string]string // failed members' names -> join address
 	members map[string]bool   // who this process's events say is a member (C9)
+
+	delegate *delegate
 }
 
 // NotifyJoin, NotifyLeave and NotifyUpdate are its EventDelegate.
@@ -56,7 +58,7 @@ func (c *cluster) agent(w *dst.World, a *agent) {
 	retry := time.Duration(float64(30*time.Second) * c.k.scale)
 	others := c.addrs(a.nd)
 	w.GoNamed("retry-join", func() {
-		for len(others) > 0 {
+		for len(others) > 0 && !a.ml.hasShutdown() {
 			if n, _ := a.ml.Join(others); n > 0 {
 				c.h.Sometimes("node joined at boot")
 				break
@@ -66,8 +68,11 @@ func (c *cluster) agent(w *dst.World, a *agent) {
 		if c.spec.agentOff {
 			return
 		}
-		for {
+		for !a.ml.hasShutdown() {
 			w.Sleep(c.k.reconnect)
+			if a.ml.hasShutdown() {
+				return
+			}
 			var names []string
 			for name := range a.failed {
 				names = append(names, name)

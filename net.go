@@ -1008,6 +1008,9 @@ func (m *Memberlist) sendUserMsg(a Address, sendBuf []byte) error {
 		return err
 	}
 
+	if bug("reliable-drops-tail") {
+		bufConn.Truncate(bufConn.Len() - 1)
+	}
 	return m.rawSendMsgStream(conn, bufConn.Bytes(), m.config.Label)
 }
 
@@ -1333,6 +1336,9 @@ func (m *Memberlist) readRemoteState(bufConn io.Reader, dec *codec.Decoder) (boo
 		}
 	}
 
+	if bug("pushpull-no-userstate") {
+		userBuf = nil
+	}
 	return header.Join, remoteNodes, userBuf, nil
 }
 

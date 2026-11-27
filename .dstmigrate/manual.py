@@ -398,6 +398,14 @@ edit('state.go',
 			}
 			a := alive{
 				Incarnation: r.Incarnation,'''),
+    # C10: a push-pull merge relays an alive one incarnation newer than it
+    # is: a forged refutation, which overrides even a left node.
+    ('''			a := alive{
+				Incarnation: r.Incarnation,''', '''			if bug("merge-bumps-inc") && r.Name != m.config.Name {
+				r.Incarnation++
+			}
+			a := alive{
+				Incarnation: r.Incarnation,'''),
     # C9: NotifyJoin also fires when a suspect node is alive again.
     ('''		if oldState == StateDead || oldState == StateLeft {''', '''		if oldState == StateDead || oldState == StateLeft || bug("join-on-suspect") && oldState == StateSuspect {'''),
     # C4: a remote Dead is merged as Left.
@@ -441,4 +449,90 @@ edit('state.go',
 		m.nodes[i] = nil''', '''		delete(m.nodeMap, m.nodes[i].Name)
 		m.dstChanged(m.nodes[i].Name)
 		m.nodes[i] = nil'''),
+)
+
+# ---- planted bugs for C10 to C15 ----
+edit('net.go',
+
+    # C11: the remote user state is dropped from every push-pull.
+    ('''	return header.Join, remoteNodes, userBuf, nil''', '''	if bug("pushpull-no-userstate") {
+		userBuf = nil
+	}
+	return header.Join, remoteNodes, userBuf, nil'''),
+    # C14: SendReliable loses the message's last byte.
+    ('''	return m.rawSendMsgStream(conn, bufConn.Bytes(), m.config.Label)''', '''	if bug("reliable-drops-tail") {
+		bufConn.Truncate(bufConn.Len() - 1)
+	}
+	return m.rawSendMsgStream(conn, bufConn.Bytes(), m.config.Label)'''),
+)
+edit('memberlist.go',
+    # C12: Leave's dead message carries an incarnation older than the
+    # node's, so deadNode drops it (as a refutation racing Leave would).
+    ('''		incarnation := state.Incarnation''', '''		incarnation := state.Incarnation
+		if bug("leave-stale-inc") {
+			incarnation--
+		}'''),
+    # C13: UpdateNode's alive is older than the node's (as a refutation
+    # racing UpdateNode would make it), so aliveNode drops it.
+    ('''	notifyCh := dst.MakeChan[struct{}](m.world(), 0)
+	m.aliveNode(&a, notifyCh, true)''', '''	if bug("update-stale-inc") {
+		a.Incarnation = 0
+	}
+	notifyCh := dst.MakeChan[struct{}](m.world(), 0)
+	m.aliveNode(&a, notifyCh, true)'''),
+)
+edit('state.go',
+    # C15: an ack completes the probe before its own.
+    ('''	ah, ok := m.ackHandlers[ack.SeqNo]
+	delete(m.ackHandlers, ack.SeqNo)''', '''	if _, prev := m.ackHandlers[ack.SeqNo-1]; bug("ack-any-seq") && prev {
+		ack.SeqNo--
+	}
+	ah, ok := m.ackHandlers[ack.SeqNo]
+	delete(m.ackHandlers, ack.SeqNo)'''),
+)
+
+# ---- candidate fixes (DST.md 7), off unless named in $DSTBUG (dstbugs) ----
+edit('memberlist.go',
+    # S4: a process's sequence numbers start at random, so an ack meant
+    # for an earlier process (still in flight, or from a peer that was
+    # paused) almost never matches a probe of the new one.
+    ('''	m.broadcasts.NumNodes = func() int {''', '''	if bug("fix-random-seq") {
+		m.sequenceNum = w.Rand().Uint32()
+	}
+	m.broadcasts.NumNodes = func() int {'''),
+)
+
+# ---- DST hook: a suspicion timed out (C7, C8) ----
+edit('state.go',
+    ('''			m.logger.Printf("[INFO] memberlist: Marking %s as failed, suspect timeout reached (%d peer confirmations)",
+				state.Name, numConfirmations)
+''', '''			m.logger.Printf("[INFO] memberlist: Marking %s as failed, suspect timeout reached (%d peer confirmations)",
+				state.Name, numConfirmations)
+			m.dstDeclared(d.Node, d.Incarnation, numConfirmations, k, m.world().Since(changeTime), min, max)
+'''),
+)
+
+# ---- planted bugs for C7 and C8 ----
+edit('suspicion.go',
+    # C7: a suspicion times out at half its timeout.
+    ('''	s.timer = w.AfterFunc(timeout, s.timeoutFn)''', '''	if bug("suspicion-early") {
+		timeout /= 2
+	}
+	s.timer = w.AfterFunc(timeout, s.timeoutFn)'''),
+)
+edit('state.go',
+    # C8: one in twenty probes that got their ack suspect the node anyway,
+    # and a suspicion's timer, firing after the node refuted it, declares
+    # it dead all the same (at its new incarnation).
+    ('''		timeout := ok && state.State == StateSuspect && state.StateChange.Equal(changeTime)''', '''		timeout := ok && (state.State == StateSuspect && state.StateChange.Equal(changeTime) || bug("false-deaths") && state.State == StateAlive)'''),
+    ('''		case 1:
+			v := sel5v1
+			if v.Complete {''', '''		case 1:
+			v := sel5v1
+			if v.Complete && bug("false-deaths") && m.world().Rand().IntN(20) == 0 {
+				s := suspect{Incarnation: node.Incarnation, Node: node.Name, From: m.config.Name}
+				m.suspectNode(&s)
+				return
+			}
+			if v.Complete {'''),
 )

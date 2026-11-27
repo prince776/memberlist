@@ -97,6 +97,18 @@ func (c *cluster) checkConvergence(h *dsttest.Harness) {
 				return
 			}
 			if w.Since(start) > b.converge {
+				if c.spec.agentOff {
+					// D4: with no agent to reconnect, a side declared dead
+					// comes back only while gossip to the dead still reaches
+					// it: isolations shorter than the minimum suspicion
+					// timeout plus half of GossipToTheDeadTime. Longer ones
+					// are S5 (expected, documented), counted.
+					if l, limit := c.longestIsolation(), c.isolationLimit(); l > limit {
+						h.Logf("memberlist: C5 not required without the agent: an isolation of %v (limit %v): %v", l, limit, err)
+						h.Sometimes("C5 not required: isolated too long without the agent")
+						return
+					}
+				}
 				if why := c.flapping(); why != "" {
 					// Persistent gray failure, out of contract: suspicions go
 					// on after the faults. C5 weakens to the right member set,
@@ -382,4 +394,38 @@ func (c *cluster) membersRight() error {
 		}
 	}
 	return nil
+}
+
+// isolationLimit is the longest isolation the cluster heals from without
+// the agent (D4).
+func (c *cluster) isolationLimit() time.Duration {
+	conf := c.k.config(nil, "x", "10.0.0.1", 0)
+	return c.minSuspicion() + conf.GossipToTheDeadTime/2
+}
+
+// longestIsolation is the longest cut between two nodes, or pause, in the
+// run so far (an open one counts to now).
+func (c *cluster) longestIsolation() time.Duration {
+	now := c.h.World().Now()
+	length := func(iv []dsttest.Interval) time.Duration {
+		var l time.Duration
+		for _, i := range iv {
+			to := i.To
+			if to.IsZero() {
+				to = now
+			}
+			l = max(l, to.Sub(i.From))
+		}
+		return l
+	}
+	var l time.Duration
+	for _, a := range c.nodes {
+		l = max(l, length(a.m.Pauses()))
+		for _, b := range c.nodes {
+			if a != b {
+				l = max(l, length(c.h.Cut(a.ip, b.ip)))
+			}
+		}
+	}
+	return l
 }

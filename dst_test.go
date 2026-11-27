@@ -24,10 +24,53 @@ func setup(o dsttest.Options, spec clusterSpec) func(h *dsttest.Harness) {
 		c := newCluster(h, spec)
 		c.runFor = o.FaultPhase + o.RecoveryPhase
 		c.checkConvergence(h)
+		if o.Faults.Loss {
+			c.checkCompleteness(h)
+		}
 		h.Final("C14: reliable messages delivered", func(*dst.World) error { return c.checkDelivery(h) })
 		h.Final("C8: strict accuracy inside the envelope", c.checkAccuracy)
 		h.Expect("node joined at boot", "cluster converged", "user state converged", "probe completed", "message delivered", "node left and shut down")
 	}
+}
+
+// full is the full tier's configuration: every base, any time scale up
+// to 1, phases long enough for the slowest (WAN at full scale: its bound
+// B runs to several minutes).
+var full = clusterSpec{}
+
+func fullOpts(f dsttest.Faults) dsttest.Options {
+	return dsttest.Options{Seeds: 20, Faults: f, FaultPhase: 60 * time.Second, RecoveryPhase: 15 * time.Minute}
+}
+
+// TestDSTFull (DST_FULL=1): the full tier, one sub-test per fault class.
+func TestDSTFull(t *testing.T) {
+	if os.Getenv("DST_FULL") == "" {
+		t.Skip("DST_FULL=1 to run")
+	}
+	for _, cl := range faultClasses {
+		t.Run(cl.name, func(t *testing.T) {
+			spec := full
+			spec.agentOff = cl.agentOff
+			sweep(t, fullOpts(cl.f), spec)
+		})
+	}
+}
+
+// faultClasses are the sweeps' fault classes.
+var faultClasses = []struct {
+	name     string
+	f        dsttest.Faults
+	agentOff bool
+}{
+	{"Smoke", dsttest.Faults{}, false},
+	{"Crashes", dsttest.Faults{Crash: true, Kill: true}, false},
+	{"Partitions", dsttest.Faults{Partition: true}, false},
+	{"Network", dsttest.Faults{Network: true}, false},
+	{"Pauses", dsttest.Faults{Pause: true}, false},
+	{"Gray", dsttest.Faults{Gray: true}, false},
+	{"Loss", dsttest.Faults{Loss: true}, false},
+	{"AgentOff", dsttest.Faults{Crash: true, Kill: true, Partition: true, Pause: true}, true},
+	{"Everything", dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true, Pause: true, Gray: true}, false},
 }
 
 // TestDSTEnvelopeReport (DST_REPORT=1) tabulates, per fault class, how
@@ -107,6 +150,18 @@ func TestDSTPauses(t *testing.T) { sweep(t, quickOpts(dsttest.Faults{Pause: true
 
 // TestDSTGray: slow and lossy links, UDP blackholes, slow machines.
 func TestDSTGray(t *testing.T) { sweep(t, quickOpts(dsttest.Faults{Gray: true}), quick) }
+
+// TestDSTLoss: machines lost for good, nothing else (C6).
+func TestDSTLoss(t *testing.T) { sweep(t, quickOpts(dsttest.Faults{Loss: true}), quick) }
+
+// TestDSTAgentOff (D4): no reconnecting agent (retry-join at boot only),
+// under crashes, partitions and pauses. Convergence must hold whenever no
+// isolation outlasted what gossip to the dead heals.
+func TestDSTAgentOff(t *testing.T) {
+	spec := quick
+	spec.agentOff = true
+	sweep(t, quickOpts(dsttest.Faults{Crash: true, Kill: true, Partition: true, Pause: true}), spec)
+}
 
 // TestDSTEverything: every class memberlist's contract covers.
 func TestDSTEverything(t *testing.T) {

@@ -536,3 +536,15 @@ edit('state.go',
 			}
 			if v.Complete {'''),
 )
+
+# ---- planted bug for C6 ----
+edit('suspicion.go',
+    # C6: a confirmation stops the suspicion timer and never restarts it,
+    # so a suspicion with a confirmation never times out.
+    ('''	if s.timer.Stop() {
+		if remaining > 0 {''', '''	if s.timer.Stop() {
+		if bug("confirm-stops-timer") {
+			return true
+		}
+		if remaining > 0 {'''),
+)

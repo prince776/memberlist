@@ -131,6 +131,9 @@ func (s *suspicion) Confirm(from string) bool {
 	elapsed := s.w.Since(s.start)
 	remaining := remainingSuspicionTime(n, s.k, elapsed, s.min, s.max)
 	if s.timer.Stop() {
+		if bug("confirm-stops-timer") {
+			return true
+		}
 		if remaining > 0 {
 			s.timer.Reset(remaining)
 		} else {

@@ -33,6 +33,7 @@ func TestDSTChecksCatchBugs(t *testing.T) {
 		{"refute-no-bump", "C3:", everything},
 		{"pushpull-skips-new", "C5:", everything},
 		{"dead-as-left", "C4:", everything},
+		{"confirm-stops-timer", "C6:", dsttest.Faults{Loss: true}},
 		{"suspicion-early", "C7:", everything},
 		{"false-deaths", "C8:", dsttest.Faults{Network: true}},
 		{"join-on-suspect", "C9:", everything},
@@ -56,6 +57,9 @@ func TestDSTChecksCatchBugs(t *testing.T) {
 				cl := newCluster(h, quick)
 				cl.runFor = o.FaultPhase + o.RecoveryPhase
 				cl.checkConvergence(h)
+				if o.Faults.Loss {
+					cl.checkCompleteness(h)
+				}
 				h.Final("C14: reliable messages delivered", func(*dst.World) error { return cl.checkDelivery(h) })
 				h.Final("C8: strict accuracy inside the envelope", cl.checkAccuracy)
 			})

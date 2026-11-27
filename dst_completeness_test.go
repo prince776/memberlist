@@ -1,0 +1,98 @@
+package memberlist
+
+// Completeness (DST.md 6, C6), in sweeps with permanent losses: a machine
+// lost for good is held dead (or forgotten) by every process that was
+// running when it went, within D. Each such process probes every member
+// once per round of n probe intervals (scaled by its awareness, at most
+// AwarenessMaxMultiplier), and a suspicion it starts ends within the
+// maximum suspicion timeout; so D is two rounds at the worst awareness,
+// plus the maximum suspicion timeout, plus a second of slack. Only in
+// sweeps with no other faults (TestDSTLoss), where nothing else may excuse
+// a late detection.
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/prince776/go-dst-kit/dst"
+	"github.com/prince776/go-dst-kit/dsttest"
+)
+
+// loss is one machine lost for good.
+type loss struct {
+	nd *node
+	at time.Time // true time
+}
+
+// detectBound is D.
+func (c *cluster) detectBound() time.Duration {
+	conf := c.k.config(nil, "x", "10.0.0.1", 0)
+	n := time.Duration(len(c.nodes))
+	aw := time.Duration(max(1, conf.AwarenessMaxMultiplier))
+	susp := suspicionTimeout(conf.SuspicionMult, len(c.nodes), conf.ProbeInterval) * time.Duration(max(1, conf.SuspicionMaxTimeoutMult))
+	return 2*n*conf.ProbeInterval*aw + susp + time.Second
+}
+
+// checkCompleteness enables losses (at most all but two machines) and
+// checks C6 for each.
+func (c *cluster) checkCompleteness(h *dsttest.Harness) {
+	var losses []loss
+	h.OnLoss(func(m *dsttest.Machine) bool {
+		left := 0
+		for _, n := range c.nodes {
+			if !n.m.Lost() {
+				left++
+			}
+		}
+		return left > 2
+	}, func(m *dsttest.Machine) {
+		nd := c.byName[c.nameOf(m)]
+		losses = append(losses, loss{nd, h.World().Now()})
+		h.Logf("memberlist: %s lost for good", nd.name)
+		h.Sometimes("machine lost for good")
+	})
+	d := c.detectBound()
+	h.Go(func(w *dst.World) {
+		for i := 0; ; i++ {
+			for i >= len(losses) {
+				if h.Phase() == dsttest.Recovery {
+					return // losses happen only in the fault phase
+				}
+				w.Sleep(10 * time.Millisecond)
+			}
+			l := losses[i]
+			if rem := l.at.Add(d).Sub(w.Now()); rem > 0 {
+				w.Sleep(rem)
+			}
+			if err := c.detected(l); err != nil {
+				h.Failf("C6: %v, %v after it was lost (bound %v)", err, w.Since(l.at), d)
+				return
+			}
+			h.Sometimes("a lost machine detected by every process within D")
+		}
+	})
+}
+
+// detected checks one loss: every running process that started before it
+// holds the lost node dead, left or not at all.
+func (c *cluster) detected(l loss) error {
+	for _, n := range c.running() {
+		if !n.started.Before(l.at) {
+			continue
+		}
+		if s, ok := n.ml.nodeMap[l.nd.name]; ok && !s.DeadOrLeft() {
+			return fmt.Errorf("%s (boot %d) still holds %s, lost, %s at incarnation %d", n.name, n.boot, l.nd.name, s.State.metricsString(), s.Incarnation)
+		}
+	}
+	return nil
+}
+
+// nameOf is the node of a machine.
+func (c *cluster) nameOf(m *dsttest.Machine) string {
+	for _, n := range c.nodes {
+		if n.m == m {
+			return n.name
+		}
+	}
+	return m.Name()
+}

@@ -4,6 +4,8 @@ package memberlist
 
 import (
 	"os"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/prince776/go-dst-kit/dst"
@@ -71,6 +73,49 @@ var faultClasses = []struct {
 	{"Loss", dsttest.Faults{Loss: true}, false},
 	{"AgentOff", dsttest.Faults{Crash: true, Kill: true, Partition: true, Pause: true}, true},
 	{"Everything", dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true, Pause: true, Gray: true}, false},
+}
+
+// TestDSTRelaxationReport (DST_RELAX=Class,Class): for each class, at the
+// full tier, how many seeds lean on each relaxation of a check.
+func TestDSTRelaxationReport(t *testing.T) {
+	want := os.Getenv("DST_RELAX")
+	if want == "" {
+		t.Skip("DST_RELAX=Loss,AgentOff to run")
+	}
+	markers := []string{
+		"C13 relaxed: an UpdateNode whose process died mid-call",
+		"C8 relaxed: excused only by the push-pull interval",
+		"C5 not required: isolated too long without the agent",
+		"C5 weakened: suspicions go on after the faults",
+		"C5 not required: false deaths go on after the faults",
+		"user state convergence not required: slow links break push-pull",
+	}
+	for _, cl := range faultClasses {
+		if !slices.Contains(strings.Split(want, ","), cl.name) {
+			continue
+		}
+		o := fullOpts(cl.f)
+		o.Seeds, o.DeterminismChecks, o.KeepGoing = 200, -1, true
+		spec := full
+		spec.agentOff = cl.agentOff
+		rep := dsttest.Sweep(o, setup(o, spec))
+		counts := map[string]int{}
+		failed := 0
+		for _, r := range rep.Results {
+			if r.Err != nil {
+				failed++
+				t.Logf("%s seed %d failed: %v", cl.name, r.Seed, r.Err)
+			}
+			for _, m := range markers {
+				if r.Coverage[m] > 0 {
+					counts[m]++
+				}
+			}
+		}
+		for _, m := range markers {
+			t.Logf("%s: %d of %d seeds (%d failed): %q", cl.name, counts[m], len(rep.Results), failed, m)
+		}
+	}
 }
 
 // TestDSTEnvelopeReport (DST_REPORT=1) tabulates, per fault class, how

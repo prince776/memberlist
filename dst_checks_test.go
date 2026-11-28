@@ -134,7 +134,8 @@ func (c *cluster) checkConvergence(h *dsttest.Harness) {
 						h.Failf("C13: %s (boot %d): UpdateNode was blocked for %v before its process died", a.nd.name, a.boot, d)
 						return
 					}
-					if w.Since(t) > b.converge {
+					if !c.c13Relaxed[a] {
+						c.c13Relaxed[a] = true
 						h.Sometimes("C13 relaxed: an UpdateNode whose process died mid-call")
 					}
 					continue

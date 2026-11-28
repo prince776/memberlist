@@ -37,6 +37,8 @@ and PRs are not read until after the baseline.
 8. [Library gaps in go-dst-kit](#8-library-gaps-in-go-dst-kit)
 9. [Tests, tiers and cost](#9-tests-tiers-and-cost)
 10. [Open decisions](#10-open-decisions)
+11. [Upstream drafts (not posted)](#11-upstream-drafts-not-posted)
+12. [The baseline](#12-the-baseline)
 
 ## 1. The contract, from its users' side
 
@@ -679,3 +681,83 @@ sequence numbers) have the same exposure.
 across restarts about 2^-32 per stale ack. A stronger fix would bind the
 ack to the probed node (echo the target's name in `ackResp`), but that is
 a wire change.
+
+## 12. The baseline
+
+Plain exploration only (no guided search), the full tier: every base
+(local, LAN, WAN, drawn per seed), time scale up to 1, a 60s fault phase
+and 15 minutes of recovery, 200 seeds per class from seed 1, KeepGoing,
+GOMAXPROCS=4. go-dst-kit c61037a (main, with L7: mild gray seeds).
+
+### First run (memberlist 72d99c5): 13 failures, all harness
+
+| Class | Failed | Seeds | Check | Cause | Fix |
+|---|---|---|---|---|---|
+| Crashes | 3 | 54, 89, 116 | C13 | the watchdog held UpdateNode calls of processes crashed or killed mid-call (H12) | skip calls of dead processes, still failing one blocked for more than B before its process died |
+| Loss | 1 | 116 | C13 | same, a lost machine | same |
+| AgentOff | 2 | 31, 54 | C13 | same | same |
+| Everything | 3 | 26, 89, 181 | C13 | same | same |
+| Partitions | 1 | 87 | C8 | a declaration downstream of an excused partition: push-pull's stale Dead, merged as a suspicion (H13) | excuse window plus a push-pull interval |
+| AgentOff | 1 | 97 | C5 | dead broadcasts spent during a 3.05s partition; nothing crosses after the heal (H14, N3) | AgentOff limit: the minimum suspicion timeout |
+| Smoke, Network, Pauses, Gray | 0 | | | | |
+
+Each failing seed was replayed on the fixed harness and passes.
+
+The disk filled for a few minutes during Pauses, but that class passed
+200 of 200 with no I/O error, so it wasn't rerun.
+
+### Confirmation run (memberlist 929eb4e): 0 failures
+
+The fixes changed checks, so all 9 classes were rerun on the fixed
+harness. This is the baseline as reported.
+
+| Class | Failed | Sim / wall | Inside envelope | Timeouts raised | S4 | S7 losses | Events after Shutdown (S10) | Lost machines detected (C6) |
+|---|---|---|---|---|---|---|---|---|
+| Smoke | 0 | 53h20m / 12m45s | 200 | 0 | 0 | 0 | 814 | |
+| Crashes | 0 | 53h20m / 15m34s | 200 | 0 | 0 | 3 | 1,472 | |
+| Partitions | 0 | 53h20m / 13m41s | 200 | 0 | 0 | 1 | 3,455 | |
+| Network | 0 | 53h20m / 8m03s | 101 | 28 | 0 | 0 | 13,498 | |
+| Pauses | 0 | 53h20m / 7m25s | 200 | 0 | 0 | 2 | 1,525 | |
+| Gray | 0 | 53h20m / 9m45s | 98 | 0 | 0 | 88 | 6,298 | |
+| Loss | 0 | 53h20m / 3m43s | 200 | 0 | 0 | 2 | 2,696 | 386 of 386 |
+| AgentOff | 0 | 53h20m / 7m22s | 200 | 0 | 1 | 6 | 4,493 | |
+| Everything | 0 | 53h20m / 8m46s | 48 | 28 | 0 | 149 | 16,981 | |
+
+S4 and S7 are counted occurrences, not failures: they're known upstream
+bugs, which the checks count in the default build. S10's column counts
+events, not Shutdowns (rates in section 7). "Inside envelope" is out of
+200 seeds; the rest are outside it, and C8 isn't strict there.
+
+**Relaxations.** Counts are seeds of 200 that lean on each, measured once
+per seed by `DST_RELAX=… go test -run TestDSTRelaxationReport` on the
+regenerated migration, 68cd9ac. That rerun of 5 classes × 200 seeds
+also had 0 failures. No relaxation fires on more than 7% of a class's
+seeds.
+
+| Relaxation (mechanism) | Crashes | Partitions | Loss | AgentOff | Everything | Others |
+|---|---|---|---|---|---|---|
+| C13: an UpdateNode of a process that died mid-call (H12) | 14 | 0 | 2 | 14 | 12 | 0 |
+| C8: excused only by the push-pull interval (H13) | 0 | 1 | 0 | 1 | 0 | 0 |
+| C5 not required: isolated longer than the minimum suspicion timeout, agent off (H14, N3) | | | | 3 | | |
+| C5 weakened or not required under persistent gray (out of contract) | 0 | 0 | 0 | 0 | 0 | 0 |
+| C11 not required: links too slow for push-pull | 0 | 0 | 0 | 0 | 5 | Gray 4 |
+
+**What the baseline finds in memberlist.** All four findings were
+confirmed before or alongside the baseline, each with a dedicated test
+that fails upstream and a candidate fix or a plan for one:
+
+| # | Finding | Kind | Evidence |
+|---|---|---|---|
+| S4 | an ack for a restarted node's previous process completes its new process's probe of another node | bug | `TestStaleAckAfterRestart`; fix `fix-random-seq` |
+| S7 | SendReliable returns nil for messages the receiver drops (one read deadline of TCPTimeout from accept) | doc/contract mismatch, real loss | `TestReliableLostAfterStall`; fix `fix-reliable-ack` |
+| S10 | events after Shutdown; with ChannelEventDelegate and a reader that stops at Shutdown, the node lock stays held | bug (leak, hang) | `TestEventAfterShutdownWedgesNodeLock`; fixes (a) and (b) to build and hand-break |
+| N3 | GossipToTheDeadTime only helps while a dead broadcast is still queued | doc gap | baseline AgentOff seed 97 |
+
+Not findings: N2 (incarnations aren't persisted: a documented-shape
+limitation) and S5 (no re-merge without a rejoin: by design).
+
+The baseline found no failure of a memberlist safety check (C1–C4,
+C9, C10, C12, C14's integrity half) or liveness check (C5, C6, C11, C13),
+and no strict accuracy failure (C8) inside the envelope.
+
+**Not yet tested:** S1, S2, S3, S6, S8, S9.

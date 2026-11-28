@@ -63,6 +63,13 @@ func (c *cluster) convergedGroup(up []*node) error {
 				// convergence across larger clusters). Counted; membership
 				// stays strict, and a stale death is still C18.
 				c.h.Sometimes("C5 weakened: push-pull off, an alive's incarnation didn't reach every node")
+			} else if i, ok := inc[name]; ok && s.Incarnation > i && c.k.pushPullOff {
+				// N2 (DST.md 14, by design) with push-pull off: a restarted
+				// process doesn't know its predecessor's incarnation, others
+				// hold the higher one alive, and without push-pull it never
+				// learns it to refute above it (hunt seed 982). Membership
+				// is right; counted.
+				c.h.Sometimes("C5 weakened: push-pull off, a process behind its own incarnation (N2)")
 			} else if ok && s.Incarnation != i {
 				wrong = append(wrong, fmt.Sprintf("%s at incarnation %d, it says %d", name, s.Incarnation, i))
 			} else if ok && !bytes.Equal(s.Meta, meta[name]) {
@@ -74,6 +81,21 @@ func (c *cluster) convergedGroup(up []*node) error {
 			}
 		}
 		slices.Sort(got)
+		want := want
+		if c.k.pushPullOff {
+			// Push-pull off: nothing syncs a full membership, and the agent
+			// reconnects only members a process marked failed, so a member
+			// a process doesn't hold at all (never learned, or reaped) is
+			// counted, not failed (round 2, revising A3; DST.md 20). A
+			// member held dead is still a failure (C18: #311's symptom).
+			want = slices.DeleteFunc(slices.Clone(want), func(w string) bool {
+				if _, held := n.ml.nodeMap[w]; held || slices.Contains(got, w) {
+					return false
+				}
+				c.h.Sometimes("C5 weakened: push-pull off, a member not held at all")
+				return true
+			})
+		}
 		for _, w := range want { // say how each missing member is held
 			if !slices.Contains(got, w) {
 				if st, ok := n.ml.nodeMap[w]; ok {
@@ -143,6 +165,16 @@ func (c *cluster) checkConvergence(h *dsttest.Harness) {
 				return
 			}
 			if w.Since(start) > b.converge {
+				if c.spec.agentOff && c.mutualSplit() && (c.k.tcpOnly || c.expectedFalseDeaths() > 1e-3) {
+					// S5 (DST.md 14), from the state: with no agent, two sides
+					// that have each forgotten the other never re-merge, and
+					// here no long partition made them (D4's case below) but
+					// TCP-only writes that block, or false deaths (round 2,
+					// hunt seeds 504 and 780). A one-sided forget still fails.
+					h.Logf("memberlist: C5 not required: a mutual split without the agent: %v", err)
+					h.Sometimes("C5 not required: a mutual split without the agent (S5)")
+					return
+				}
 				if c.spec.agentOff && c.k.pushPullOff {
 					// No push-pull and no agent: nothing in the system
 					// repairs a missed alive or a stale dead (no anti-entropy,
@@ -238,7 +270,7 @@ func (c *cluster) staleDeath() string {
 				continue
 			}
 			st, ok := o.ml.nodeMap[x.name]
-			if !ok && c.reaped[procKey{o.name, o.boot, x.name}] {
+			if !ok && c.reaped[procKey{o.name, o.boot, x.name}] && !c.k.pushPullOff {
 				return fmt.Sprintf("%s (boot %d) has forgotten %s (boot %d, up since %v)", o.name, o.boot, x.name, x.boot, x.started.Sub(c.start))
 			}
 			if ok && st.State == StateDead {
@@ -870,4 +902,43 @@ func (c *cluster) markStaleDeath() {
 			}
 		}
 	}
+}
+
+// mutualSplit reports whether the running nodes of a group fall into
+// parts none of which holds a node of another alive or suspect, either
+// way: each side has forgotten (or holds dead) the other.
+func (c *cluster) mutualSplit() bool {
+	for _, g := range c.groups() {
+		if len(g) < 2 {
+			continue
+		}
+		seen := map[*node]bool{g[0]: true}
+		queue := []*node{g[0]}
+		for len(queue) > 0 {
+			a := queue[0]
+			queue = queue[1:]
+			for _, b := range g {
+				if seen[b] {
+					continue
+				}
+				sa, oka := a.ml.nodeMap[b.name]
+				sb, okb := b.ml.nodeMap[a.name]
+				if oka && !sa.DeadOrLeft() || okb && !sb.DeadOrLeft() {
+					seen[b] = true
+					queue = append(queue, b)
+				}
+			}
+		}
+		if len(seen) < len(g) {
+			return true
+		}
+	}
+	return false
+}
+
+// expectedFalseDeaths is C8's envelope: the false deaths expected over
+// the run.
+func (c *cluster) expectedFalseDeaths() float64 {
+	e, _ := c.falseDeaths()
+	return e
 }

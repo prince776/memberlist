@@ -362,3 +362,22 @@ func TestDSTCombinedSweep(t *testing.T) {
 	o := combinedOpts()
 	dsttest.Run(t, o, combinedSetup(o))
 }
+
+// TestDSTShrink shrinks one hunt seed (DST_SHRINK_SEED=N, every fix on, the
+// hunt's mix): which fault classes and how much of the fault phase its
+// failure needs (dsttest.Shrink).
+func TestDSTShrink(t *testing.T) {
+	v, err := strconv.ParseUint(os.Getenv("DST_SHRINK_SEED"), 10, 64)
+	if err != nil {
+		t.Skip("DST_SHRINK_SEED=N to run")
+	}
+	defer setSwitches(strings.Join(combinedFixes, ","))()
+	combinedLarge = combinedHuntLarge
+	defer func() { combinedLarge = 0 }()
+	o := combinedOpts()
+	o.Seeds, o.DeterminismChecks = 1, -1
+	s := dsttest.Shrink(o, combinedSetup(o), dsttest.Path{Seed: v}, 60)
+	t.Logf("from: %.300v", s.From.Err)
+	t.Logf("shrunk: %v", s)
+	t.Logf("shrunk run: %.400v", s.Result.Err)
+}

@@ -327,8 +327,28 @@ func (c *cluster) excused(d declaration) string {
 		return "a link of the accused or the suspecter was cut"
 	case acc.boot != d.accusedBoot:
 		return "the accused restarted"
+	case c.k.pushPullOff && c.declaredBefore(d, from):
+		// A join's push-pull carries a remote Dead, which mergeState takes
+		// as a suspicion from the merging node itself; with push-pull off
+		// nothing bounds how long such a dead lives where it is held, or
+		// carries the refutation to the suspecter (round 2's hunt seed 292:
+		// node3's dead of node4 at 9.2s, merged by node1's join at 11.7s,
+		// node4's refutation missed node1). The window can't cover it.
+		return "a stale dead carried by a join (push-pull off)"
 	}
 	return ""
+}
+
+// declaredBefore reports whether another process declared the same
+// process of the accused (its boot) dead before t: a dead of it that
+// a join can carry.
+func (c *cluster) declaredBefore(d declaration, t time.Time) bool {
+	for _, e := range c.declared {
+		if e.accused == d.accused && e.accusedBoot == d.accusedBoot && e.suspecter != d.suspecter && e.at.Before(t) {
+			return true
+		}
+	}
+	return false
 }
 
 // checkAccuracy is C8, at the end of the run, when the timeline is known.

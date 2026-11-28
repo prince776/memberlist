@@ -364,6 +364,21 @@ func (c *cluster) checkRevival(k procKey, who string, s *nodeState, ok bool) {
 			delete(c.notAlive, k)
 			return
 		}
+		if _, held := c.last[k]; !held && !dstbugs.Bug("harness-c19-no-cycle") {
+			// #312's mechanism (round 3's guided control 3): a process
+			// that doesn't hold the node (it reaped it, or never knew
+			// it) learns it alive from a third party that holds it
+			// (memberlist keeps no tombstone after a reap), here after
+			// a revival C19's grace excused. Counted for one cycle; a
+			// ghost still held after it fails C19 (checkGhosts: #312's
+			// persistence). A process that holds it dead and takes it
+			// alive still fails at once.
+			c.h.Logf("memberlist: C19: %s, which didn't hold %s, holds it %s %v after the detection: #312's mechanism, one cycle allowed", who, k.subject, s.State.metricsString(), now.Sub(gone))
+			c.h.Sometimes("#312's mechanism: a process not holding a detected loss learned it alive from a third party (one cycle, counted)")
+			c.ghosts[k.subject] = true
+			delete(c.notAlive, k)
+			return
+		}
 		var holders []string // who else holds it alive now (the revival's source)
 		for _, n := range c.running() {
 			if st, ok := n.ml.nodeMap[k.subject]; ok && !st.DeadOrLeft() && n.name != k.observer {
@@ -947,4 +962,43 @@ func (c *cluster) mutualSplit() bool {
 func (c *cluster) expectedFalseDeaths() float64 {
 	e, _ := c.falseDeaths()
 	return e
+}
+
+// checkGhosts is C19 for #312's persistence: a lost node every process
+// detected is held alive or suspect by no running process once one
+// cycle has passed since the detection: C19's grace, then C6's detection
+// bound (a probe round and the maximum suspicion timeout: a process that
+// took the ghost probes it before it suspects it), then
+// GossipToTheDeadTime, plus the holder's pauses since the detection.
+// Cheap: it runs only for ghosts a counted revival started, and at most
+// every 10ms of simulated time.
+func (c *cluster) checkGhosts() {
+	if len(c.ghosts) == 0 {
+		return
+	}
+	e := c.h.Elapsed()
+	if e-c.ghostsAt < 10*time.Millisecond {
+		return
+	}
+	c.ghostsAt = e
+	now := c.start.Add(e)
+	conf := c.k.config(nil, "x", "10.0.0.1", 0)
+	grace := conf.TCPTimeout + time.Duration(retransmitLimit(conf.RetransmitMult, len(c.nodes)))*conf.GossipInterval + c.slowestLink()
+	for name := range c.ghosts {
+		gone := c.gone[name]
+		for _, n := range c.running() {
+			st, ok := n.ml.nodeMap[name]
+			if !ok || st.DeadOrLeft() {
+				continue
+			}
+			bound := grace + c.detectBound() + conf.GossipToTheDeadTime + pausedFor(n.m.Pauses(), gone, now)
+			if dstbugs.Bug("harness-c19-cycle-zero") {
+				bound = 0 // a hand-break: any ghost outlasts the cycle
+			}
+			if now.Sub(gone) > bound {
+				c.failf(C19, "%s (boot %d) holds %s, lost for good and detected by every process, %s at incarnation %d %v after the detection: a ghost outlasting one cycle (%v; #312)", n.name, n.boot, name, st.State.metricsString(), st.Incarnation, now.Sub(gone), bound)
+				return
+			}
+		}
+	}
 }

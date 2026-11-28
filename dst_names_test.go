@@ -99,7 +99,12 @@ func (c *cluster) failf(k check, format string, args ...any) {
 // check (cheap: it reads the violation recorded), then the Finals.
 func (c *cluster) registerChecks(h *dsttest.Harness) {
 	for k := range nCheck {
-		h.Always(checkName[k], func() error { return c.viol[k] })
+		h.Always(checkName[k], func() error {
+			if k == C19 {
+				c.checkGhosts()
+			}
+			return c.viol[k]
+		})
 	}
 	h.Final(finalC14, func(*dst.World) error { return c.checkDelivery(h) })
 	h.Final(finalC8, c.checkAccuracy)

@@ -89,8 +89,17 @@ func TestDSTGuided(t *testing.T) {
 						}
 					}
 				}
-				t.Logf("%s, first seed %d, %s: %d runs (%d forks, %d struck), %d failed, %d abstract states, progress %v, %v",
-					cell, first, arm, rep.Runs, forks, strikes, len(rep.Failed), rep.States, rep.Progress, time.Since(start).Round(time.Second))
+				ghosts := 0 // runs that counted #312's mechanism after a detection (C19, one cycle)
+				for _, r := range rep.Results {
+					for k, v := range r.Coverage {
+						if v > 0 && strings.HasPrefix(k, "#312's mechanism") {
+							ghosts++
+							break
+						}
+					}
+				}
+				t.Logf("%s, first seed %d, %s: %d runs (%d forks, %d struck), %d failed, %d abstract states, %d with #312's mechanism after a detection, progress %v, %v",
+					cell, first, arm, rep.Runs, forks, strikes, len(rep.Failed), rep.States, ghosts, rep.Progress, time.Since(start).Round(time.Second))
 				for i, r := range rep.Results {
 					if r.Err == nil {
 						continue
@@ -180,5 +189,27 @@ func TestC8LinksOfMovedNode(t *testing.T) {
 	}
 	if !replayGuidedFind(t, path, "harness-c8-current-links", "C8") {
 		t.Error("C8 passes with the last addresses only: the path no longer reaches the situation")
+	}
+}
+
+// Verifies: a process that reaped a detected loss and learns it alive
+// again from a third party (#312's mechanism) is counted for one cycle,
+// and C19 fails if any process still holds the ghost after it (#312's
+// persistence; round 3's guided control 3, where node1 learned node5
+// from node3, and the last process forgot it at 14.6s).
+// Fails if: the replay fails C19 as built (the cycle isn't allowed); or
+// passes with the revival not counted (harness-c19-no-cycle), so the path
+// no longer reaches it; or passes with a zero-length cycle
+// (harness-c19-cycle-zero), so a ghost held past the bound isn't caught.
+func TestC19ChainedRevivalOneCycle(t *testing.T) {
+	const path = "55/@8126:909192587830676872/@8554:4038506506134449876"
+	if replayGuidedFind(t, path, "", "C19") {
+		t.Error("C19 fails as built: the cycle isn't allowed")
+	}
+	if !replayGuidedFind(t, path, "harness-c19-no-cycle", "C19") {
+		t.Error("C19 passes with the revival not counted: the path no longer reaches it")
+	}
+	if !replayGuidedFind(t, path, "harness-c19-cycle-zero", "C19") {
+		t.Error("C19 passes with a zero-length cycle: a ghost held past the bound isn't caught")
 	}
 }

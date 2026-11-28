@@ -251,8 +251,8 @@ edit('net_transport.go',
 				return nil, fmt.Errorf("failed to resize UDP buffer: %v", err)
 			}
 		}'''),
-    ('__w.Go(func() { t.tcpListen(goArg1) })', 'w.Go(func() { t.tcpListen(goArg1) })'),
-    ('__w.Go(func() { t.udpListen(goArg2) })', 'w.Go(func() { t.udpListen(goArg2) })'),
+    ('__w.Go(func() { goArg1(goArg2) })', 'w.Go(func() { goArg1(goArg2) })'),
+    ('__w.Go(func() { goArg3(goArg4) })', 'w.Go(func() { goArg3(goArg4) })'),
     ('''func (t *NetTransport) PacketCh() dst.Chan[*Packet] {
 	return t.packetCh
 }''', '''func (t *NetTransport) PacketCh() <-chan *Packet {

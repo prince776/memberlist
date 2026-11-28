@@ -134,12 +134,14 @@ func NewNetTransport(config *NetTransportConfig) (*NetTransport, error) {
 	for i := 0; i < len(config.BindAddrs); i++ {
 		t.wg.Add(2)
 		{
-			goArg1 := t.tcpListeners[i]
-			w.Go(func() { t.tcpListen(goArg1) })
+			goArg1 := t.tcpListen
+			goArg2 := t.tcpListeners[i]
+			w.Go(func() { goArg1(goArg2) })
 		}
 		{
-			goArg2 := t.udpListeners[i]
-			w.Go(func() { t.udpListen(goArg2) })
+			goArg3 := t.udpListen
+			goArg4 := t.udpListeners[i]
+			w.Go(func() { goArg3(goArg4) })
 		}
 	}
 

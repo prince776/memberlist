@@ -200,7 +200,10 @@ func TestTransport_TcpListenBackoff(t *testing.T) {
 	if err := listener.Close(); err != nil {
 		t.Fatalf("not able to close the listener: %v", err)
 	}
-	theRealWorld().Go(func() { transport.tcpListen(listener) })
+	{
+		goArg11 := transport.tcpListen
+		theRealWorld().Go(func() { goArg11(listener) })
+	}
 
 	// sleep (+yield) for testTime seconds before asking the accept loop to shut down
 	theRealWorld().Sleep(testTime)

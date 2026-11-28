@@ -137,10 +137,10 @@ func (m *Memberlist) schedule() {
 	if m.config.ProbeInterval > 0 {
 		t := m.world().NewTicker(m.config.ProbeInterval)
 		{
-			goArg3 := m.config.ProbeInterval
-			goArg4 := t.C
-			goArg5 := m.probe
-			m.world().Go(func() { m.triggerFunc(goArg3, goArg4, stopCh, goArg5) })
+			goArg5 := m.config.ProbeInterval
+			goArg6 := t.C
+			goArg7 := m.probe
+			m.world().Go(func() { m.triggerFunc(goArg5, goArg6, stopCh, goArg7) })
 		}
 		m.tickers = append(m.tickers, t)
 	}
@@ -154,10 +154,10 @@ func (m *Memberlist) schedule() {
 	if m.config.GossipInterval > 0 && m.config.GossipNodes > 0 {
 		t := m.world().NewTicker(m.config.GossipInterval)
 		{
-			goArg6 := m.config.GossipInterval
-			goArg7 := t.C
-			goArg8 := m.gossip
-			m.world().Go(func() { m.triggerFunc(goArg6, goArg7, stopCh, goArg8) })
+			goArg8 := m.config.GossipInterval
+			goArg9 := t.C
+			goArg10 := m.gossip
+			m.world().Go(func() { m.triggerFunc(goArg8, goArg9, stopCh, goArg10) })
 		}
 		m.tickers = append(m.tickers, t)
 	}

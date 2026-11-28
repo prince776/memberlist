@@ -518,19 +518,24 @@ memberlist's own tests only.
     Hand-broken:
     - `closing` set outside the lock: the forced race wedges, 10/10.
     - `unlock` delivering in place: both scenarios wedge, 10/10.
-  - *The one to keep: `fix-s10-lock`.*
-    - (a) needs no wait on handlers. The node lock already serializes the
-      flag with every delivery. A delivery in progress holds the lock, so
-      Shutdown returns only after it, while the reader is still running,
-      and none starts after it. Nothing is left blocked.
-    - (b) frees the node lock, but a delivery to a stopped reader still
-      blocks its goroutine for good, and every later delivery queues
-      behind it on the event lock. It leaks goroutines instead of
-      hanging the API.
-    - (a)'s cost: a Shutdown called from inside an event callback would
-      block on the node lock. memberlist's EventDelegate doc already
-      calls delegates under its lock, so a callback calling Shutdown
-      deadlocks upstream too.
+  - *Which to keep: a trade-off, not a clear winner.* Both hold against
+    the forced race; each has a cost the test doesn't show.
+    - (a) `fix-s10-lock`: nothing is left blocked. The node lock already
+      serializes the flag with every delivery: a delivery in progress
+      holds the lock, so Shutdown returns only after it (its reader still
+      running), and none starts after it. Its cost: Shutdown now takes
+      the node lock, so a Shutdown called from inside an event callback
+      (which runs under that lock) deadlocks. Upstream it doesn't:
+      upstream Shutdown never takes the node lock.
+    - (b) `fix-s10-unlock`: the node lock is free, and callbacks run
+      outside it, so a callback may even call `Members()`, which upstream
+      deadlocks. Its cost: a delivery to a stopped reader still blocks its
+      goroutine for good, and later deliveries queue behind it on the
+      event lock. It leaks goroutines instead of hanging the API.
+    - Any fix that makes Shutdown wait for an in-flight delivery deadlocks
+      when Shutdown is called from inside that delivery. Closing the leak
+      means waiting, and keeping Shutdown-from-callback safe means not
+      waiting.
 - **N2 (documented-shape limitation):** incarnations aren't persisted. A
   new process that leaves before it caught up with its predecessor's
   incarnation can be overridden by the predecessor's alive, still in

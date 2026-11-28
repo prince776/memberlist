@@ -468,20 +468,48 @@ memberlist's own tests only.
 - **S1, S2, S3, S6, S8, S9:** no dedicated test yet. C12 and C13 have
   plants modelled on S3's and S2's effects, and none fired in the default
   build so far.
-- **N1 (note, not a bug yet):**
-  - *Seen:* after `Shutdown`, a process's suspicion timers still fire.
-    They mark nodes dead in its own map and log "Marking X as failed", and
-    an in-flight probe goroutine runs to its end.
-  - *Doc:* "Shutdown will stop any background maintenance of network
-    activity". Its sends do fail ("use of closed network connection"), so
-    nothing reaches the network.
-  - *Callbacks after Shutdown:* yes, by the code. A pending timer runs
-    deadNode, which calls `Events.NotifyLeave` after Shutdown returned.
-    With `ChannelEventDelegate`, which "will block until an event can be
-    sent", a user who stops reading at Shutdown leaves that goroutine
-    blocked for good, holding the node lock. No doc promises otherwise, so
-    it's a doc gap of minor severity. The sweeps count it ("N1: an event
-    delivered after Shutdown").
+- **S10 (was N1): events after Shutdown wedge the node lock. A finding.**
+  - *What:* after `Shutdown` returns, memberlist goroutines keep running
+    and call the EventDelegate. They are suspicion timers, and packet and
+    stream handlers already in flight (a push-pull merge, say).
+    `ChannelEventDelegate` sends on its channel under the node lock and
+    "will block until an event can be sent". An application whose reader
+    stops at Shutdown therefore leaves a goroutine blocked with the node
+    lock held, for good. The instance leaks, and any later call that takes
+    the lock (`Members`, `NumMembers`, `LocalNode`) hangs.
+  - *Why the pattern is natural:* half the reason is that
+    ChannelEventDelegate's doc doesn't tell users to keep reading after
+    Shutdown. Shutdown's own doc ("stop any background maintenance") also
+    suggests nothing more will come.
+  - *Rate (40 quick seeds each):*
+    - Everything: 478 of 919 graceful Shutdowns (52%) were followed by at
+      least one event, about 5 each: 2,388 events, of which NotifyJoin
+      1,206, NotifyLeave 789 and NotifyUpdate 393.
+    - Smoke: 69 of 995 (7%).
+    - The baseline's totals ("N1: an event delivered after Shutdown",
+      814 to 16,981 per class) count events, not Shutdowns.
+  - *Evidence:* `TestEventAfterShutdownWedgesNodeLock` (`-tags dstbugs`).
+    1. A's reader stops when Shutdown returns.
+    2. A's running suspicion of B times out and sends NotifyLeave(B)
+       under the lock.
+    3. A later `NumMembers` on A waits on the lock for good, stuck on
+       "lock (read)": 10 of 10 seeds.
+
+    Hand-broken with the reader kept alive: B is marked dead after
+    Shutdown on 10 of 10, nothing wedges, and the test fails as it
+    should. In the sweeps, nodeLock is never held blocked, by
+    construction: the harness's EventDelegate is a direct call.
+  - *Candidate fixes (after the confirmation baseline, each behind a
+    switch):*
+    - (a) Shutdown stops the suspicion timers and waits for in-flight
+      packet and stream handlers before it returns.
+    - (b) Events are queued under the lock and delivered after the
+      unlock.
+
+    Checking hasShutdown at the Notify sites only narrows the window: it
+    is check-then-act, and a handler that passed the check still blocks.
+    Each candidate will be hand-broken against the test with that race
+    forced, and the one that holds kept.
 - **N2 (documented-shape limitation):** incarnations aren't persisted. A
   new process that leaves before it caught up with its predecessor's
   incarnation can be overridden by the predecessor's alive, still in

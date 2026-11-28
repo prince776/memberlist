@@ -43,6 +43,8 @@ type agent struct {
 	pushPulls int // incoming push-pull handlers running (C24)
 
 	unbounded bool // N5: a TCP fallback of this process dialed with no timeout
+
+	changes int // node map changes of this process so far (onChange)
 }
 
 // NotifyJoin, NotifyLeave and NotifyUpdate are its EventDelegate.
@@ -127,10 +129,12 @@ func (c *cluster) agent(w *dst.World, a *agent) {
 			if a.ml.hasShutdown() {
 				return
 			}
-			if c.k.joinSeeds > 0 && len(others) > 0 && a.ml.NumMembers() <= 1 {
-				// Alone, with join seeds: every peer it knew left (and came
-				// back as a new process that doesn't know it). Serf would
-				// stay alone; rejoin the seeds, as dskit's rejoin does.
+			if c.k.joinSeeds > 0 && len(others) > 0 && !c.knowsASeed(a) && !bug("harness-no-seed-rejoin") {
+				// With join seeds, and no seed alive in its view: every
+				// peer it knew left (and came back as new processes that
+				// don't know it), so it and whoever is with it are cut off
+				// (baseline v2's hunt seed 124: two such nodes). Serf would
+				// stay so; rejoin the seeds, as dskit's rejoin does.
 				if n, _ := a.ml.Join(others); n > 0 {
 					c.h.Sometimes("a node alone rejoined the seeds")
 				}
@@ -174,3 +178,26 @@ func (c *cluster) joinRefused(a *agent) bool {
 
 // joinAddr is a node's join address.
 func joinAddr(ip string) string { return net.JoinHostPort(ip, fmt.Sprint(dstPort)) }
+
+// knowsASeed reports whether a's process holds some join seed other than
+// itself alive (or suspect).
+func (c *cluster) knowsASeed(a *agent) bool {
+	a.ml.nodeLock.RLock()
+	defer a.ml.nodeLock.RUnlock()
+	j := 0
+	for _, o := range c.nodes {
+		if o.foreign != a.nd.foreign {
+			continue
+		}
+		if j++; j > c.k.joinSeeds {
+			break
+		}
+		if o == a.nd {
+			continue
+		}
+		if s, ok := a.ml.nodeMap[o.name]; ok && !s.DeadOrLeft() {
+			return true
+		}
+	}
+	return false
+}

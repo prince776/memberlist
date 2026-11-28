@@ -296,10 +296,15 @@ func (c *cluster) updateNode(w *dst.World, a *agent, d *delegate, seq int, timeo
 }
 
 func (c *cluster) send(w *dst.World, a *agent, seq int) {
+	before := a.changes
 	all := a.ml.Members()
 	a.ml.nodeLock.RLock()
-	for _, n := range all {
-		c.checkNodeState(a, "Members()", n)
+	if a.changes == before {
+		// Else the map moved on since Members() (with fix-copy-nodes its
+		// Nodes are copies of then): nothing to compare with.
+		for _, n := range all {
+			c.checkNodeState(a, "Members()", n)
+		}
 	}
 	a.ml.nodeLock.RUnlock()
 	members := slices.DeleteFunc(all, func(n *Node) bool { return n.Name == a.nd.name })

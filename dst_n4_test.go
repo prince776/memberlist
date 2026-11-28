@@ -119,3 +119,58 @@ func TestUserMessageToReusedAddress(t *testing.T) {
 		}
 	}
 }
+
+// TestUserMessageToReusedAddressReal is N4 on the real World: real UDP and
+// TCP on the loopback, as the upstream draft's reproduction (DST.md 11).
+// b is shut down and c starts on b's port before a notices; a's
+// SendReliable to b reaches c upstream; with fix-user-msg-target it
+// doesn't. Fails if: either doesn't hold.
+func TestUserMessageToReusedAddressReal(t *testing.T) {
+	run := func(bugs string) (cGot []string) {
+		withBugs(bugs, func() {
+			conf := func(name string, port int) *Config {
+				c := DefaultLocalConfig()
+				c.Name, c.BindAddr, c.BindPort, c.AdvertisePort = name, "127.0.0.1", port, port
+				c.LogOutput = discard{}
+				return c
+			}
+			a, err := Create(conf("a", 0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer a.Shutdown()
+			b, err := Create(conf("b", 0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			port := int(b.LocalNode().Port)
+			if _, err := b.Join([]string{a.LocalNode().Address()}); err != nil {
+				t.Fatal(err)
+			}
+			var bNode *Node
+			for _, n := range a.Members() {
+				if n.Name == "b" {
+					c := *n
+					bNode = &c
+				}
+			}
+			b.Shutdown() // no Leave: a still holds b alive
+			cc := conf("c", port)
+			cc.Delegate = recvDelegate{&cGot}
+			c, err := Create(cc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Shutdown()
+			_ = a.SendReliable(bNode, []byte("for b"))
+			time.Sleep(200 * time.Millisecond)
+		})
+		return
+	}
+	if got := run(""); len(got) != 1 || got[0] != "for b" {
+		t.Errorf("upstream: c got %q; want b's message (N4)", got)
+	}
+	if got := run("fix-user-msg-target"); len(got) != 0 {
+		t.Errorf("with fix-user-msg-target: c got %q", got)
+	}
+}

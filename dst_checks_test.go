@@ -248,6 +248,30 @@ func (c *cluster) checkRevival(k procKey, who string, s *nodeState, ok bool) {
 		return
 	}
 	if c.notAlive[k] {
+		// State sent before the detection may still arrive after it, and
+		// is in flight, not a revival (baseline v2's hunt seed 51: a
+		// join's snapshot merged after its process stalled). The bound,
+		// from memberlist's code:
+		//   - a push-pull's reply is read under a deadline of TCPTimeout
+		//     from the exchange's start (both ends set it), so a snapshot
+		//     is at most TCPTimeout old when read; the merge follows, late
+		//     only by the merging process's pauses and stalls;
+		//   - a gossiped alive taken before the detection leaves a queue
+		//     within λ gossip rounds (each round spends one transmit), and
+		//     takes up to the slowest link's added latency to arrive.
+		// So: TCPTimeout + λ·GossipInterval + the slowest link's delay,
+		// plus however long the observer was paused since.
+		conf := c.k.config(nil, "x", "10.0.0.1", 0)
+		gone, now := c.gone[k.subject], c.h.World().Now()
+		grace := conf.TCPTimeout + time.Duration(retransmitLimit(conf.RetransmitMult, len(c.nodes)))*conf.GossipInterval + c.slowestLink()
+		if o := c.byName[k.observer]; o != nil {
+			grace += pausedFor(o.m.Pauses(), gone.Add(-conf.TCPTimeout), now)
+		}
+		if now.Sub(gone) <= grace && !bug("harness-no-c19-grace") {
+			c.h.Sometimes("C19 not required: state sent before the detection arrived after it")
+			delete(c.notAlive, k)
+			return
+		}
 		c.h.Failf("C19: %s holds %s, lost for good and detected by every process, %s again at incarnation %d", who, k.subject, s.State.metricsString(), s.Incarnation)
 	}
 }
@@ -308,6 +332,7 @@ type procKey struct {
 // and C9. Checking at each change, rather than every step, is the same
 // check (nothing else writes the map) at a fraction of the cost.
 func (c *cluster) onChange(a *agent, m *Memberlist, name string) {
+	a.changes++
 	k := procKey{a.nd.name, a.boot, name}
 	who := fmt.Sprintf("%s (boot %d)", a.nd.name, a.boot)
 	s, ok := m.nodeMap[name]
@@ -401,16 +426,26 @@ func (c *cluster) statesConvergedGroup(up []*node) error {
 		return nil
 	}
 	ref := up[0].agent.delegate
+	// Keys in order: the error names the first difference, the same in
+	// every replay (map order made replays of a failing seed differ).
+	keys := func(m map[string]lww) []string {
+		ks := make([]string, 0, len(m))
+		for k := range m {
+			ks = append(ks, k)
+		}
+		slices.Sort(ks)
+		return ks
+	}
 	for _, n := range up[1:] {
 		d := n.agent.delegate
-		for k, v := range ref.state {
-			if d.state[k] != v {
+		for _, k := range keys(ref.state) {
+			if v := ref.state[k]; d.state[k] != v {
 				return fmt.Errorf("%s holds %s=%v, %s holds %v", up[0].name, k, v, n.name, d.state[k])
 			}
 		}
-		for k, v := range d.state {
+		for _, k := range keys(d.state) {
 			if _, ok := ref.state[k]; !ok {
-				return fmt.Errorf("%s holds %s=%v, %s doesn't have it", n.name, k, v, up[0].name)
+				return fmt.Errorf("%s holds %s=%v, %s doesn't have it", n.name, k, d.state[k], up[0].name)
 			}
 		}
 	}
@@ -650,4 +685,36 @@ func (c *cluster) diedAfter(a *agent, t time.Time) time.Duration {
 		}
 	}
 	return 0
+}
+
+// slowestLink is the largest added latency of any link (gray failure).
+func (c *cluster) slowestLink() time.Duration {
+	var d time.Duration
+	for _, a := range c.nodes {
+		for _, b := range c.nodes {
+			if a != b {
+				d = max(d, c.h.Link(a.ip, b.ip).Extra)
+			}
+		}
+	}
+	return d
+}
+
+// pausedFor is how long the intervals cover of [from, to].
+func pausedFor(iv []dsttest.Interval, from, to time.Time) time.Duration {
+	var d time.Duration
+	for _, i := range iv {
+		end := i.To
+		if end.IsZero() || end.After(to) {
+			end = to
+		}
+		start := i.From
+		if start.Before(from) {
+			start = from
+		}
+		if end.After(start) {
+			d += end.Sub(start)
+		}
+	}
+	return d
 }

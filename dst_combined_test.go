@@ -223,6 +223,9 @@ func TestDSTCombined(t *testing.T) {
 			continue
 		}
 		activeBug = combinedSwitches(cell)
+		if v := os.Getenv("DST_COMBINED_EXTRA"); v != "" {
+			activeBug += "," + v // harness switches for a comparison
+		}
 		limit := combinedBugSeeds
 		if cell == "none" {
 			limit = combinedHuntSeeds
@@ -235,7 +238,8 @@ func TestDSTCombined(t *testing.T) {
 		first, ran, failed, nondet := uint64(0), 0, 0, 0
 		cover := map[string]int{}
 		never := map[string]bool{}
-		for ran < limit && (cell == "none" || failed < combinedEnoughFailures) {
+		nostop := os.Getenv("DST_COMBINED_NOSTOP") != "" // run the whole budget
+		for ran < limit && (cell == "none" || nostop || failed < combinedEnoughFailures) {
 			o := combinedOpts()
 			o.FirstSeed = uint64(ran + 1)
 			o.Seeds = min(combinedChunk, limit-ran)
@@ -255,9 +259,7 @@ func TestDSTCombined(t *testing.T) {
 				if first == 0 || r.Seed < first {
 					first = r.Seed
 				}
-				if cell == "none" {
-					t.Logf("hunt: seed %d failed: %.400v", r.Seed, r.Err)
-				}
+				t.Logf("%s: seed %d failed: %.400v", cell, r.Seed, r.Err)
 			}
 		}
 		var caught []string

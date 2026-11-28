@@ -798,6 +798,97 @@ message never arrives, on 10 of 10 seeds.
   connection; it may still be lost if the receiver doesn't read it within
   TCPTimeout".
 
+### N4: a reliable message to a node's old address reaches whoever holds it now
+
+**Summary.** `SendReliable`'s doc says it will "target a user message at
+the given node" and that "delivery is guaranteed if no error is
+returned". The stream carries no name of its target, so the message goes
+to whichever node answers at the target's last known address. When that
+node has gone and another holds the address, the other node's
+`NotifyMsg` gets the message. With fix S7's acknowledgement in place,
+the sender would even get nil, because the wrong node acks it.
+
+Address reuse is routine in Kubernetes, where a rescheduled pod's IP is
+handed to another pod, and with any IP pool. Pings already check their
+target's name ("Got ping for unexpected node"); user messages don't.
+
+**Contract.**
+- The docs promise delivery "to the given node": that is contract.
+- That the receiver should check the name is our proposal, after what
+  pings do.
+- Best-effort messages (`SendBestEffort`, UDP) carry no name either. We
+  propose nothing for them beyond documenting it.
+
+**Reproduction.**
+- **Real network:** `TestUserMessageToReusedAddressReal` in
+  `prince776/memberlist@dst`, `dst_n4_test.go`, over real UDP and TCP on
+  localhost. a and b join; b is shut down without Leave, and c starts on
+  b's port before a notices; `a.SendReliable(b, …)` is delivered to c's
+  delegate. Its core, against upstream's API:
+
+  ```go
+  a, _ := memberlist.Create(conf("a", 0))
+  b, _ := memberlist.Create(conf("b", 0))
+  b.Join([]string{a.LocalNode().Address()})
+  bNode := *findMember(a, "b")  // a copy of a's view of b
+  port := int(b.LocalNode().Port)
+  b.Shutdown()                  // no Leave: a still holds b alive
+  c, _ := memberlist.Create(confWithDelegate("c", port, recorder))
+  a.SendReliable(&bNode, []byte("for b"))
+  // recorder (c's Delegate.NotifyMsg) receives "for b"
+  ```
+- **Simulated:** `TestUserMessageToReusedAddress` misdelivers in 5 of 5
+  seeds.
+- **Seen in randomized simulation,** where nodes move between addresses
+  as Kubernetes does:
+  - a misdelivered reliable message in 1 of 100 seeds;
+  - 7 misdelivered best-effort datagrams in 300 seeds.
+
+**Proposed fix.**
+- `userMsgHeader` gains the target's name, encoded only when non-empty
+  (`codec:",omitempty"`), so old receivers ignore it and old senders omit
+  it.
+- The receiver drops a message naming another node and returns an error,
+  as it does for pings.
+- Both reproductions pass with the fix: c gets nothing. With S7's
+  acknowledgement as well, `SendReliable` returns an error.
+- Mixed versions keep today's behaviour.
+
+### N5: a probe's TCP fallback can dial with no timeout
+
+**Summary.** `probeNode` gives the fallback ping the probe's deadline,
+the probe's start plus the awareness-scaled ProbeInterval (#149). Its
+dial timeout is `Until(deadline)`, and a zero timeout means none, as with
+`net.Dialer`.
+- **When the deadline is exactly now:** the direct wait ends when the ack
+  handler expires, which is the deadline exactly, whenever ProbeTimeout ≥
+  the scaled ProbeInterval. The fallback then dials with no timeout, and
+  the probe loop waits on it. For a host that lost power, that lasts until
+  TCP gives up: minutes, with no node probed and no failure detected
+  meanwhile.
+- **When the deadline is just past:** a value just below zero fails the
+  dial at once, which is #149's milder symptom.
+
+On a real clock, `Until` rarely comes out exactly zero. Coarse clocks
+make it likelier, and it is a latent hang either way.
+
+**Contract.** None stated; a probe loop that can stall for minutes
+contradicts the failure detector's documented role. Ours to propose: a
+non-positive time left means the fallback is skipped.
+
+**Reproduction.** `TestFallbackDialWithoutTimeout`
+(`prince776/memberlist@dst`, `dst_fallback_test.go`). ProbeTimeout is
+200ms and ProbeInterval 150ms, and b loses power. Upstream, a doesn't
+suspect b within 10s in 5 of 5 seeds; every fallback started with exactly
+0 left. Randomized simulation hit it in 2 of 20 seeds of a loss sweep.
+
+**Proposed fix.** Either one of these:
+- Treat time left ≤ 0 as expired in `sendPingAndWaitForAck`, and skip
+  the dial.
+- #149's own proposal: the fallback's deadline is ProbeInterval from its
+  own start. With it, the reproduction suspects b within 2s in 5 of 5
+  seeds.
+
 ### N3: GossipToTheDeadTime's "chance to refute" needs a queued dead message
 
 **Summary.** The doc says "GossipToTheDeadTime is the interval after which
@@ -1070,18 +1161,20 @@ into the library beyond L1–L4, L7 and the dstmigrate fixes already merged.
   conditioning strict checks on per-seed fault draws (the timeline plus a
   probability model), and on counting what falls outside, so the next
   gossip or consensus adopter doesn't rediscover it.
-- **P7. Zero durations under virtual time** (from N5, section 18).
-  Virtual time makes deadline arithmetic exact, so `Until(deadline)` can
-  be exactly 0. APIs where zero means "no timeout" (net.Dialer, the
-  World's Dial, many clients) then get "wait forever", where real code
-  almost always gets a small negative value, meaning expired. go-dst-kit
-  could do either of two things:
-  - flag a zero timeout passed to a World dial or context that was
-    computed from a deadline (a lint, or a counted event);
-  - add a drawn nanosecond of jitter to a goroutine's time on wake.
-
-  Either way the simulation stops overstating such edges, while still
-  showing them.
+- **P7. Why simulation finds zero-duration bugs** (from N5, section 18).
+  This is a lesson, not a library gap (decided 2026-11-28).
+  - **The mechanism.** Virtual time makes deadline arithmetic exact, so
+    `Until(deadline)` comes out exactly 0. A "zero means no timeout" API
+    then waits forever, where a real clock almost always gives a small
+    negative value, meaning expired.
+  - **It's a bug in the code under test.** Zero meaning "none" is that
+    code's latent edge; the simulation only makes it likely.
+  - **No change to go-dst-kit.**
+    - No jitter on wake: it would hide such bugs and make the World less
+      exact.
+    - No lint: "zero means none" is a property of each API, not of the
+      World.
+  - **N5 stays a finding**, with an upstream draft (section 11).
 
 ## 17. Proposal: the next round (not built)
 
@@ -1314,10 +1407,8 @@ failure of C16 is reported as that, not as a bug.
     expired) that virtual time makes likely.
   - **In the sweeps:** counted (`N5: …`). C5 and C6 aren't required in a
     seed where it happened.
-  - **For the library:** lesson P7. Virtual time makes deadline arithmetic
-    exact, so "zero means no timeout" APIs meet a zero their real
-    counterparts almost never see. go-dst-kit could warn about it, or
-    draw a nanosecond of jitter.
+  - **For the library:** lesson P7 (section 16). It explains why
+    simulation finds such bugs; the library doesn't change.
 
 **Harness lessons (H15–H17):**
 - **H15.** C5 counted a cluster as converged while a restarted machine
@@ -1418,4 +1509,167 @@ combined sweep, `dst_combined_test.go`, after raft's
 The per-class quick sweeps (section 9) stay as fast iteration tests; the
 baseline is the combined sweep alone.
 
-**Not run yet:** the hunt and the plants pass. They wait for the machine.
+### Results (2026-11-28)
+
+Two full runs at GOMAXPROCS=4:
+- **First run:** 16.6 min, over the 15-minute line.
+- **Confirmation run:** 25.3 min, slowed by a raft run alongside.
+
+Afterwards the hunt ran again on its own with C19's bounded grace window:
+2m51s.
+
+**The first run's hunt failed 4 of 300 seeds, all harness, all fixed:**
+- **85 and 184 (C21):** the check compared Members()'s Nodes, which are
+  copies under `fix-copy-nodes`, with a node map that had changed since
+  the copy. It now compares only if the map didn't change in between
+  (a per-process change count).
+- **51 (C19):** a restarted process's join push-pull read node1's state
+  before the loss was detected, and merged it after its process stalled.
+  The state was in flight, not a revival. C19 now has a grace window
+  (below).
+- **124 (C18):** with join seeds, two restarted nodes knew only each
+  other: every seed they had joined had left, and come back not knowing
+  them. The "alone" rejoin (H16) didn't fire for two. They now rejoin the
+  seeds whenever they hold no seed alive (below).
+
+The same seed-51 and C21 failures also showed in plant cells
+(`merge-ignores-dead-self`, `reliable-drops-tail`, `pushpull-handler-leaks`,
+`fallback-never` and three fix-off cells), counted against them.
+
+**The hunt after the fixes:** 0 failures in 300 seeds, twice (in the
+confirmation run, and alone with the bounded grace). No Expect-ed marker
+went unreached. Counted, not failed:
+- 8 times, #312's mechanism;
+- 7 best-effort N4 misdeliveries;
+- 30 rejoins of the seeds;
+- 54 seeds (18%) inside C8's envelope;
+- one use of C19's grace window.
+
+**The confirmation run, by cell:**
+
+| Cell | Ran | Failed | First | Caught by |
+|---|---|---|---|---|
+| none (the hunt) | 300 | 0 | | |
+| alive-equal-inc | 25 | 23 | 1 | C1 |
+| suspect-self | 25 | 21 | 2 | C2 |
+| refute-no-bump | 25 | 22 | 1 | C3 |
+| pushpull-skips-new | 25 | 8 | 1 | C5 5, C18 1, C19 1, slow workload 1 |
+| dead-as-left | 50 | 6 | 11 | C4 |
+| confirm-stops-timer | 25 | 5 | 2 | C6 4, C5 1 |
+| pushpull-revives-dead | 50 | 5 | 2 | C19 |
+| late-silent-suspicion | 50 | 18 | 1 | C19 |
+| **merge-ignores-dead-self** | 100 | **0** | | |
+| meta-truncated | 50 | 6 | 27 | C5 3, C13 2 (N6), slow workload 1 |
+| reclaim-ignores-state | 100 | 6 | 4 | C23 5, C1 1 |
+| suspicion-early | 25 | 21 | 1 | C7 |
+| false-deaths | 50 | 10 | 2 | C8 4, C19 3, C13 2 (N6), C18 1 |
+| join-on-suspect | 25 | 18 | 2 | C9 |
+| merge-bumps-inc | 25 | 7 | 1 | C10 4, C19 2, C5 1 |
+| pushpull-no-userstate | 25 | 9 | 2 | C11 |
+| leave-stale-inc | 25 | 13 | 1 | C12 |
+| update-stale-inc | 25 | 11 | 1 | C13 |
+| **reliable-drops-tail** | 100 | **0** | | |
+| ack-any-seq | 25 | 11 | 3 | C15 |
+| join-counts-failures | 25 | 5 | 5 | C16 4, C19 1 |
+| merge-ignores-refusal | 50 | 9 | 11 | C5 6, C13 1 (N6), C19 1, slow workload 1 |
+| **pushpull-handler-leaks** | 100 | **0** | | |
+| **fallback-never** | 100 | **0** | | (never reached: "a TCP fallback ping started", which the plant removes) |
+| **fix-off: S4** (random-seq) | 100 | **2** | 81 | C13 2 (N6), C15 never |
+| fix-off: S1 (node-state) | 25 | 25 | 1 | C21 |
+| fix-off: #132 (merge-refusal) | 50 | 11 | 11 | C16 |
+| fix-off: #149 (fallback-deadline) | 25 | 22 | 1 | C17 |
+| fix-off: #217 (join-after-leave) | 25 | 12 | 1 | C20 |
+| **fix-off: S2/S3** (retry-self-inc) | 100 | **1** | 4 | C13 |
+| **fix-off: N4** (user-msg-target) | 100 | **1** | 63 | C14 |
+
+`pushpull-no-userstate` showed 5 replays that diverged, in both runs. The
+cause was harness: C11 named the first differing key in map order, so
+two runs of one seed reported different errors. It now sorts the keys,
+and a rerun shows 0.
+
+**Weak (under 5 failures in 100 seeds), and why:**
+- **merge-ignores-dead-self (#311), 0.** The plant blocks only
+  push-pull's news of a node's own death. A restarted node still refutes
+  the dead message gossiped to it, and with downtimes of 10ms–3s and at
+  most 9 nodes, that message almost always finds it. #311 needs the dead
+  gossip to miss the new process entirely: thousands of nodes in the
+  issue.
+- **reliable-drops-tail (C14), 0.** C14 requires delivery only over a
+  clean path (no resets, fast links, no downtime or cut), because of S7.
+  In a combined mix, almost no message has one.
+- **pushpull-handler-leaks (C24), 0.** It needs 128 incoming push-pulls
+  at one node, and a quick-tier run makes 10–30. Only the scripted test
+  catches it.
+- **fallback-never, 0.** Nothing in a sweep depends on the fallback
+  being tried. C17 watches the deadline of a fallback that starts, and C8
+  is strict only inside the envelope (18% of seeds), rarely together with
+  a UDP-blocked link.
+- **S4 (fix-off), 2, neither by C15.** S4 needs an ack held in a paused
+  peer's buffer across the prober's restart, which is rare in the mix.
+- **S2/S3 (fix-off), 1.** The refutation has to land between
+  UpdateNode's draw and its apply.
+- **N4 (fix-off), 1.** It needs a moving seed and a reliable send to a
+  stale address.
+
+**N6 (new, candidate): a meta that can't fit a packet hangs
+UpdateNode(0).** Meta near MetaMaxSize (512 bytes, big state) with
+`UDPBufferSize` 512 means the alive message never fits a gossip packet.
+UpdateNode with no timeout then blocks for good, and C13 reports it.
+- **Seen:** at seeds 27, 50, 81 and 88, all big state with a 512-byte
+  buffer, across cells. The hunt's timing missed it.
+- **Contract:** memberlist validates neither size against the other.
+  `UDPBufferSize`'s doc suggests 1400 and doesn't forbid 512.
+- **Next:** a decision for round 2.
+
+**C19's grace window, justified.**
+- **Its length** is TCPTimeout + λ·GossipInterval + the slowest link's
+  added latency, plus however long the observer was paused since the
+  detection. Each term comes from memberlist's code:
+  - both ends of a push-pull read under a deadline of TCPTimeout from the
+    exchange's start, so a snapshot is at most TCPTimeout old when read;
+  - a gossiped alive leaves its queue within λ rounds, one transmit per
+    gossip interval;
+  - a merge can be late only by its process's pauses and stalls.
+- **The first version was looser:** any pause of the observer since the
+  detection excused it, with no bound. It is replaced.
+- **The plant is still caught.** Over the same 100 seeds, run to the end,
+  `pushpull-revives-dead` fails in 16 without the window and 11 with it.
+- **#312's mechanism is still counted:** 8 times in 300 hunt seeds,
+  before and after.
+
+**C18's rejoin, justified.** A node that holds no seed alive rejoins the
+seeds; one that holds a seed alive doesn't.
+- **What real agents do:**
+  - dskit's memberlist KV (Mimir, Loki, Tempo) rejoins its join members
+    every `rejoin_interval`, unconditionally;
+  - Consul has `retry_join` at start, and Serf reconnects only failed
+    members, never left ones.
+
+  So ours is narrower than dskit's.
+- **It masks nothing #311 needs:** over the same 100 seeds,
+  `merge-ignores-dead-self` fails 0 times with the rejoin and 0 without
+  (`harness-no-seed-rejoin`). It is weak either way.
+
+**The benchmark, rescored by counts (targeted, next to the blind 0 of
+11).**
+- **Blind (v1):** 0 found, 11 issues.
+- **Targeted (v2):** every hit below was aimed (A1–A7, A16). None came
+  incidentally.
+  - **Found, 5 issues:**
+    - #132, by C16 (`fix-off:merge-refusal`: 11 in 50, from seed 11);
+    - #149, by C17 (22 in 25, from seed 1), along with N5;
+    - #217 and #140, by C20 (12 in 25, from seed 1), on a contract we
+      proposed;
+    - #306, by the `-race` test on the real World, outside DST.
+  - **Mechanism counted, not failed, 1:** #312 (8 in 300 seeds, before
+    every process detected the loss).
+  - **Reachable, not hit, 2:**
+    - #311: its plant gets 0 in 100;
+    - #259: no refusal; it needs 128 push-pulls.
+  - **Unchanged:** #229 not reproduced, #75 not a bug, #261 fixed
+    upstream.
+
+**Size, for the next full run:** the hunt and the cells run as two
+separate runs, each under 15 minutes. The hunt takes 3–5 minutes; the
+cells about 12 on a free machine, and more with raft alongside. The
+plants' 100-seed budget stays, since "weak" is defined against it.

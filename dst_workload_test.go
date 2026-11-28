@@ -35,7 +35,11 @@ type lww struct {
 }
 
 func (a lww) newer(b lww) bool {
-	return a.clock > b.clock || a.clock == b.clock && a.origin > b.origin
+	// A restarted process starts its clock again, so two of one node's
+	// processes can write the same key at the same clock: the value breaks
+	// that tie, or the two never converge (round 2's hunt seed 235, two
+	// nodes in a rolling restart).
+	return a.clock > b.clock || a.clock == b.clock && (a.origin > b.origin || a.origin == b.origin && a.val > b.val)
 }
 
 // delegate is one process's memberlist Delegate and PingDelegate.

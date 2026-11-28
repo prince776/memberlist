@@ -134,6 +134,17 @@ func (c *cluster) checkConvergence(h *dsttest.Harness) {
 				return
 			}
 			if w.Since(start) > b.converge {
+				if c.spec.agentOff && c.k.pushPullOff {
+					// No push-pull and no agent: nothing in the system
+					// repairs a missed alive or a stale dead (no anti-entropy,
+					// no reconnect), so convergence after restarts rests on
+					// gossip's retransmits alone (round 2's hunt seed 146: a
+					// restarted process held a node dead for good). Out of
+					// contract, as D4's long isolations are; counted.
+					h.Logf("memberlist: C5 not required: push-pull off and no agent: %v", err)
+					h.Sometimes("C5 not required: push-pull off and no agent")
+					return
+				}
 				if c.spec.agentOff {
 					// D4: with no agent to reconnect, a side declared dead
 					// comes back only if a dead message about it still

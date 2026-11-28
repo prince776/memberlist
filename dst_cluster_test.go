@@ -372,6 +372,7 @@ func newCluster(h *dsttest.Harness, spec clusterSpec) *cluster {
 	c.registerChecks(h)
 	h.Progress("push-pull handlers at one node", func() int64 { return int64(c.pushPullPeak) })
 	h.Logf("memberlist: %d nodes (%d foreign), %v", n, foreign, c.k)
+	h.Logf("memberlist: spec %+v", spec)
 	if probe := c.k.config(nil, "x", "10.0.0.1", 0); probe.ProbeTimeout == c.k.rtt99 {
 		h.Sometimes("probe timeout raised to the network's p99 RTT")
 	}

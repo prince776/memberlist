@@ -17,6 +17,7 @@ package memberlist
 import (
 	"fmt"
 	"net"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -61,8 +62,12 @@ func (a *agent) NotifyJoin(n *Node) {
 
 func (a *agent) NotifyLeave(n *Node) {
 	if a.ml != nil {
-		if s, ok := a.ml.nodeMap[n.Name]; ok && s.State == StateDead {
+		s, ok := a.ml.nodeMap[n.Name]
+		if ok && s.State == StateDead {
 			a.failed[n.Name] = n.Address()
+		}
+		if os.Getenv("DST_TRACE_AGENT") != "" {
+			a.c.h.Logf("agent: %s (boot %d) NotifyLeave %s: in map %v, state %v", a.nd.name, a.boot, n.Name, ok, ok && s.State == StateDead)
 		}
 	}
 	a.c.onEvent(a, NodeLeave, n)
@@ -177,9 +182,19 @@ func (c *cluster) agent(w *dst.World, a *agent) {
 				continue
 			}
 			slices.Sort(names)
-			name := names[w.Rand().IntN(len(names))]
-			if n, _ := a.ml.Join([]string{a.failed[name]}); n > 0 {
-				c.h.Sometimes("agent reconnected a failed member")
+			pick := []string{names[w.Rand().IntN(len(names))]} // Serf's: one failed member at random
+			if c.k.pushPullOff {
+				// With push-pull off the agent is the only repair, and one
+				// random pick a round has no bound on reaching a given
+				// member (TestDSTLarge seed 3: three failed, the falsely
+				// dead one missed nine rounds running). Every failed member
+				// each round, as dskit's rejoin does its seeds.
+				pick = names
+			}
+			for _, name := range pick {
+				if n, _ := a.ml.Join([]string{a.failed[name]}); n > 0 {
+					c.h.Sometimes("agent reconnected a failed member")
+				}
 			}
 		}
 	})

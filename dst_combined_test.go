@@ -17,7 +17,8 @@ package memberlist
 // TestDSTCombined is skipped unless DST_COMBINED=1. DST_COMBINED_OUT
 // (default combined/swarm.tsv) gets one line per cell as it finishes;
 // cells already in it are skipped. DST_COMBINED_CELLS narrows the run
-// (comma-separated); DST_COMBINED_SEEDS sets the budget of every cell.
+// (comma-separated); DST_COMBINED_SEEDS sets the budget of every cell,
+// DST_COMBINED_FIRST its first seed (1).
 // TestDSTCombinedSweep is the hunt's sweep as an ordinary run (50 seeds,
 // -dst.seed=N to replay one).
 
@@ -270,9 +271,13 @@ func TestDSTCombined(t *testing.T) {
 		peak := map[string]int64{}    // each progress quantity's highest value
 		never := map[string]bool{}
 		nostop := os.Getenv("DST_COMBINED_NOSTOP") != "" // run the whole budget
+		base := 0                                        // DST_COMBINED_FIRST=N starts at seed N
+		if v, err := strconv.Atoi(os.Getenv("DST_COMBINED_FIRST")); err == nil && v > 0 {
+			base = v - 1
+		}
 		for ran < limit && (cell == "none" || nostop || failed < combinedEnoughFailures) {
 			o := combinedOpts()
-			o.FirstSeed = uint64(ran + 1)
+			o.FirstSeed = uint64(base + ran + 1)
 			o.Seeds = min(combinedChunk, limit-ran)
 			o.KeepGoing, o.DeterminismChecks = true, -1
 			rep := dsttest.Sweep(o, combinedSetup(o))

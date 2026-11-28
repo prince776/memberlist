@@ -1901,6 +1901,29 @@ the hunt's large share).
   clusters no longer draw #149's probe-ratio configs, which small
   clusters cover, and the combined sweep's MaxSteps is 20M.
 
+**The rerun hunt's two failures (300 seeds, 3:51), classified:**
+- **Seed 235 (C11), harness:** a restarted process restarts its Lamport
+  clock. Two of one node's processes wrote the same key at the same clock
+  with different values, and the LWW tie never broke, so the states never
+  converged. Enable mode's rolling restarts made it likelier. The tie now
+  breaks on the value.
+- **Seed 146 (C18), out of contract:** push-pull was off and there was no
+  agent (about 1 seed in 72). Nothing in memberlist then repairs a
+  restarted process's missed alive: there is no anti-entropy and no
+  reconnect. As with D4's long isolations, C5 is not required there, and
+  the case is counted ("C5 not required: push-pull off and no agent").
+- **TestDSTLarge seed 3, plain build (from the default-build run),
+  harness:** push-pull was off, and node12 had falsely declared node18
+  dead. Serf's reconnect picks one failed member at random each round,
+  and missed node18 nine rounds running among three failed members. That
+  has no bound. With push-pull off, the agent is the only repair, so it
+  now tries every failed member each round, as dskit's rejoin does its
+  seeds.
+- **Upstream's suite, in Docker (`golang:1.25`, `-skip '^TestDST'`):**
+  `ok` in 41s. Natively on macOS, about 76 tests fail to bind 127.0.0.x
+  without loopback aliases, and `TestMemberList_ResolveAddr_TCP_First`
+  hangs, as in phase 1 (D1).
+
 **The large share:** a twentieth of the hunt (about 15 of 300 seeds),
 with `TestDSTLarge` as their main home. The plant cells keep small
 clusters.

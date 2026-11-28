@@ -74,6 +74,15 @@ func (c *cluster) convergedGroup(up []*node) error {
 			}
 		}
 		slices.Sort(got)
+		for _, w := range want { // say how each missing member is held
+			if !slices.Contains(got, w) {
+				if st, ok := n.ml.nodeMap[w]; ok {
+					wrong = append(wrong, fmt.Sprintf("%s held %s at incarnation %d (it is at %d)", w, st.State.metricsString(), st.Incarnation, inc[w]))
+				} else {
+					wrong = append(wrong, fmt.Sprintf("%s unknown", w))
+				}
+			}
+		}
 		slices.Sort(wrong)
 		if !slices.Equal(got, want) || len(wrong) > 0 {
 			return fmt.Errorf("%s sees members %v, want %v; %s", n.name, got, want, strings.Join(wrong, ", "))
@@ -413,8 +422,13 @@ func (c *cluster) onChange(a *agent, m *Memberlist, name string) {
 	s, ok := m.nodeMap[name]
 	c.checkRevival(k, who, s, ok)
 	if !ok { // reaped: its history starts afresh
+		// Only if it held it: deadNode and suspectNode run the hook for a
+		// node they don't know too (round 2's 1,000-seed hunt: "forgotten"
+		// said of a process that never knew the node).
+		if _, held := c.last[k]; held {
+			c.reaped[k] = true
+		}
 		delete(c.last, k)
-		c.reaped[k] = true
 		if a.members[name] {
 			c.failf(C9, "%s reaped %s while its events say it is a member", who, name)
 		}

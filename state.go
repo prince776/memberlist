@@ -927,34 +927,10 @@ type ackMessage struct {
 func (m *Memberlist) setProbeChannels(seqNo uint32, ackCh dst.Chan[ackMessage], nackCh dst.Chan[struct{}], timeout time.Duration) {
 	// Create handler functions for acks and nacks
 	ackFn := func(payload []byte, timestamp time.Time) {
-		{
-			var sel7 int
-			dst.Select(m.world(),
-				dst.OnSend(ackCh, ackMessage{true, payload, timestamp}, func() { sel7 = 1 }),
-				dst.Default(func() { sel7 = 2 }),
-			)
-			switch sel7 {
-			case 1:
-			case 2:
-			default:
-				panic("dstmigrate: no select case ran")
-			}
-		}
+		ackCh.TrySend(ackMessage{true, payload, timestamp})
 	}
 	nackFn := func() {
-		{
-			var sel8 int
-			dst.Select(m.world(),
-				dst.OnSend(nackCh, struct{}{}, func() { sel8 = 1 }),
-				dst.Default(func() { sel8 = 2 }),
-			)
-			switch sel8 {
-			case 1:
-			case 2:
-			default:
-				panic("dstmigrate: no select case ran")
-			}
-		}
+		nackCh.TrySend(struct{}{})
 	}
 
 	// Add the handler, with a reaping routine
@@ -962,19 +938,7 @@ func (m *Memberlist) setProbeChannels(seqNo uint32, ackCh dst.Chan[ackMessage], 
 		m.ackLock.Lock()
 		delete(m.ackHandlers, seqNo)
 		m.ackLock.Unlock()
-		{
-			var sel9 int
-			dst.Select(m.world(),
-				dst.OnSend(ackCh, ackMessage{false, nil, m.world().Now()}, func() { sel9 = 1 }),
-				dst.Default(func() { sel9 = 2 }),
-			)
-			switch sel9 {
-			case 1:
-			case 2:
-			default:
-				panic("dstmigrate: no select case ran")
-			}
-		}
+		ackCh.TrySend(ackMessage{false, nil, m.world().Now()})
 	})}
 
 	m.ackLock.Lock()

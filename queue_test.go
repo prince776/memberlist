@@ -192,33 +192,13 @@ func TestTransmitLimited_Prune(t *testing.T) {
 	require.Equal(t, 2, q.NumQueued())
 
 	// Should notify the first two
-	{
-		var sel1 int
-		dst.Select(theRealWorld(),
-			dst.OnRecv(ch1, func(_ struct{}, _ bool) { sel1 = 1 }),
-			dst.Default(func() { sel1 = 2 }),
-		)
-		switch sel1 {
-		case 1:
-		case 2:
-			t.Fatalf("expected invalidation")
-		default:
-			panic("dstmigrate: no select case ran")
-		}
+	if _, _, got := ch1.TryRecv(); got {
+	} else {
+		t.Fatalf("expected invalidation")
 	}
-	{
-		var sel2 int
-		dst.Select(theRealWorld(),
-			dst.OnRecv(ch2, func(_ struct{}, _ bool) { sel2 = 1 }),
-			dst.Default(func() { sel2 = 2 }),
-		)
-		switch sel2 {
-		case 1:
-		case 2:
-			t.Fatalf("expected invalidation")
-		default:
-			panic("dstmigrate: no select case ran")
-		}
+	if _, _, got := ch2.TryRecv(); got {
+	} else {
+		t.Fatalf("expected invalidation")
 	}
 
 	dump := q.orderedView()

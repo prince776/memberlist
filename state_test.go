@@ -1380,24 +1380,12 @@ func TestMemberList_AliveNode_NewNode(t *testing.T) {
 	}
 
 	// Check for a join message
-	{
-		var sel4 int
-		var sel4v1 NodeEvent
-		dst.Select(theRealWorld(),
-			dst.OnRecv(ch, func(v NodeEvent, _ bool) { sel4 = 1; sel4v1 = v }),
-			dst.Default(func() { sel4 = 2 }),
-		)
-		switch sel4 {
-		case 1:
-			e := sel4v1
-			if e.Node.Name != "test" {
-				t.Fatalf("bad node name")
-			}
-		case 2:
-			t.Fatalf("no join message")
-		default:
-			panic("dstmigrate: no select case ran")
+	if e, _, got := ch.TryRecv(); got {
+		if e.Node.Name != "test" {
+			t.Fatalf("bad node name")
 		}
+	} else {
+		t.Fatalf("no join message")
 	}
 
 	// Check a broad cast is queued
@@ -1450,19 +1438,8 @@ func TestMemberList_AliveNode_SuspectNode(t *testing.T) {
 	}
 
 	// Check for a no join message
-	{
-		var sel5 int
-		dst.Select(theRealWorld(),
-			dst.OnRecv(ch, func(_ NodeEvent, _ bool) { sel5 = 1 }),
-			dst.Default(func() { sel5 = 2 }),
-		)
-		switch sel5 {
-		case 1:
-			t.Fatalf("got bad join message")
-		case 2:
-		default:
-			panic("dstmigrate: no select case ran")
-		}
+	if _, _, got := ch.TryRecv(); got {
+		t.Fatalf("got bad join message")
 	}
 
 	// Check a broad cast is queued
@@ -1508,19 +1485,8 @@ func TestMemberList_AliveNode_Idempotent(t *testing.T) {
 	}
 
 	// Check for a no join message
-	{
-		var sel6 int
-		dst.Select(theRealWorld(),
-			dst.OnRecv(ch, func(_ NodeEvent, _ bool) { sel6 = 1 }),
-			dst.Default(func() { sel6 = 2 }),
-		)
-		switch sel6 {
-		case 1:
-			t.Fatalf("got bad join message")
-		case 2:
-		default:
-			panic("dstmigrate: no select case ran")
-		}
+	if _, _, got := ch.TryRecv(); got {
+		t.Fatalf("got bad join message")
 	}
 
 	// Check a broad cast is queued
@@ -1614,30 +1580,18 @@ func TestMemberList_AliveNode_ChangeMeta(t *testing.T) {
 	}
 
 	// Check for a NotifyUpdate
-	{
-		var sel7 int
-		var sel7v1 NodeEvent
-		dst.Select(theRealWorld(),
-			dst.OnRecv(ch, func(v NodeEvent, _ bool) { sel7 = 1; sel7v1 = v }),
-			dst.Default(func() { sel7 = 2 }),
-		)
-		switch sel7 {
-		case 1:
-			e := sel7v1
-			if e.Event != NodeUpdate {
-				t.Fatalf("bad event: %v", e)
-			}
-			if !reflect.DeepEqual(*e.Node, state.Node) {
-				t.Fatalf("expected %v, got %v", *e.Node, state.Node)
-			}
-			if !bytes.Equal(e.Node.Meta, a.Meta) {
-				t.Fatalf("meta did not update")
-			}
-		case 2:
-			t.Fatalf("missing event!")
-		default:
-			panic("dstmigrate: no select case ran")
+	if e, _, got := ch.TryRecv(); got {
+		if e.Event != NodeUpdate {
+			t.Fatalf("bad event: %v", e)
 		}
+		if !reflect.DeepEqual(*e.Node, state.Node) {
+			t.Fatalf("expected %v, got %v", *e.Node, state.Node)
+		}
+		if !bytes.Equal(e.Node.Meta, a.Meta) {
+			t.Fatalf("meta did not update")
+		}
+	} else {
+		t.Fatalf("missing event!")
 	}
 
 }
@@ -2096,24 +2050,12 @@ func TestMemberList_DeadNode(t *testing.T) {
 		t.Fatalf("bad change delta")
 	}
 
-	{
-		var sel8 int
-		var sel8v1 NodeEvent
-		dst.Select(theRealWorld(),
-			dst.OnRecv(ch, func(v NodeEvent, _ bool) { sel8 = 1; sel8v1 = v }),
-			dst.Default(func() { sel8 = 2 }),
-		)
-		switch sel8 {
-		case 1:
-			leave := sel8v1
-			if leave.Event != NodeLeave || leave.Node.Name != "test" {
-				t.Fatalf("bad node name")
-			}
-		case 2:
-			t.Fatalf("no leave message")
-		default:
-			panic("dstmigrate: no select case ran")
+	if leave, _, got := ch.TryRecv(); got {
+		if leave.Event != NodeLeave || leave.Node.Name != "test" {
+			t.Fatalf("bad node name")
 		}
+	} else {
+		t.Fatalf("no leave message")
 	}
 
 	// Check a broad cast is queued
@@ -2156,19 +2098,8 @@ func TestMemberList_DeadNode_Double(t *testing.T) {
 	d.Incarnation = 2
 	m.deadNode(&d)
 
-	{
-		var sel9 int
-		dst.Select(theRealWorld(),
-			dst.OnRecv(ch, func(_ NodeEvent, _ bool) { sel9 = 1 }),
-			dst.Default(func() { sel9 = 2 }),
-		)
-		switch sel9 {
-		case 1:
-			t.Fatalf("should not get leave")
-		case 2:
-		default:
-			panic("dstmigrate: no select case ran")
-		}
+	if _, _, got := ch.TryRecv(); got {
+		t.Fatalf("should not get leave")
 	}
 
 	// Check a broad cast is queued
@@ -2341,41 +2272,16 @@ func TestMemberList_MergeState(t *testing.T) {
 	}
 
 	// Check the channels
-	{
-		var sel10 int
-		var sel10v1 NodeEvent
-		dst.Select(theRealWorld(),
-			dst.OnRecv(eventCh, func(v NodeEvent, _ bool) { sel10 = 1; sel10v1 = v }),
-			dst.Default(func() { sel10 = 2 }),
-		)
-		switch sel10 {
-		case 1:
-			e := sel10v1
-			if e.Event != NodeJoin || e.Node.Name != "test4" {
-				t.Fatalf("bad node %v", e)
-			}
-		case 2:
-			t.Fatalf("Expect join")
-		default:
-			panic("dstmigrate: no select case ran")
+	if e, _, got := eventCh.TryRecv(); got {
+		if e.Event != NodeJoin || e.Node.Name != "test4" {
+			t.Fatalf("bad node %v", e)
 		}
+	} else {
+		t.Fatalf("Expect join")
 	}
 
-	{
-		var sel11 int
-		var sel11v1 NodeEvent
-		dst.Select(theRealWorld(),
-			dst.OnRecv(eventCh, func(v NodeEvent, _ bool) { sel11 = 1; sel11v1 = v }),
-			dst.Default(func() { sel11 = 2 }),
-		)
-		switch sel11 {
-		case 1:
-			e := sel11v1
-			t.Fatalf("Unexpect event: %v", e)
-		case 2:
-		default:
-			panic("dstmigrate: no select case ran")
-		}
+	if e, _, got := eventCh.TryRecv(); got {
+		t.Fatalf("Unexpect event: %v", e)
 	}
 }
 
@@ -2511,12 +2417,12 @@ func TestMemberlist_GossipToDead(t *testing.T) {
 	m1.gossip()
 
 	{
-		var sel12 int
+		var sel4 int
 		dst.Select(theRealWorld(),
-			dst.OnRecv(ch, func(_ NodeEvent, _ bool) { sel12 = 1 }),
-			dst.OnRecv(theRealWorld().After(50*time.Millisecond), func(_ time.Time, _ bool) { sel12 = 2 }),
+			dst.OnRecv(ch, func(_ NodeEvent, _ bool) { sel4 = 1 }),
+			dst.OnRecv(theRealWorld().After(50*time.Millisecond), func(_ time.Time, _ bool) { sel4 = 2 }),
 		)
-		switch sel12 {
+		switch sel4 {
 		case 1:
 			t.Fatalf("shouldn't get gossip")
 		case 2:

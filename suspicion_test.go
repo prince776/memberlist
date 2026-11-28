@@ -136,60 +136,24 @@ func TestSuspicion_Timer(t *testing.T) {
 		// timer hasn't fired.
 		already := time.Duration(len(c.confirmations)) * fudge
 		theRealWorld().Sleep(c.expected - already - fudge)
-		{
-			var sel1 int
-			var sel1v1 time.Duration
-			dst.Select(theRealWorld(),
-				dst.OnRecv(ch, func(v time.Duration, _ bool) { sel1 = 1; sel1v1 = v }),
-				dst.Default(func() { sel1 = 2 }),
-			)
-			switch sel1 {
-			case 1:
-				d := sel1v1
-				t.Fatalf("case %d: should not have fired (%9.6f)", i, d.Seconds())
-			case 2:
-			default:
-				panic("dstmigrate: no select case ran")
-			}
+		if d, _, got := ch.TryRecv(); got {
+			t.Fatalf("case %d: should not have fired (%9.6f)", i, d.Seconds())
 		}
 
 		// Wait through the timeout and a little after and make sure it
 		// fires.
 		theRealWorld().Sleep(2 * fudge)
-		{
-			var sel2 int
-			dst.Select(theRealWorld(),
-				dst.OnRecv(ch, func(_ time.Duration, _ bool) { sel2 = 1 }),
-				dst.Default(func() { sel2 = 2 }),
-			)
-			switch sel2 {
-			case 1:
-			case 2:
-				t.Fatalf("case %d: should have fired", i)
-			default:
-				panic("dstmigrate: no select case ran")
-			}
+		if _, _, got := ch.TryRecv(); got {
+		} else {
+			t.Fatalf("case %d: should have fired", i)
 		}
 
 		// Confirm after to make sure it handles a negative remaining
 		// time correctly and doesn't fire again.
 		s.Confirm("late")
 		theRealWorld().Sleep(c.expected + 2*fudge)
-		{
-			var sel3 int
-			var sel3v1 time.Duration
-			dst.Select(theRealWorld(),
-				dst.OnRecv(ch, func(v time.Duration, _ bool) { sel3 = 1; sel3v1 = v }),
-				dst.Default(func() { sel3 = 2 }),
-			)
-			switch sel3 {
-			case 1:
-				d := sel3v1
-				t.Fatalf("case %d: should not have fired (%9.6f)", i, d.Seconds())
-			case 2:
-			default:
-				panic("dstmigrate: no select case ran")
-			}
+		if d, _, got := ch.TryRecv(); got {
+			t.Fatalf("case %d: should not have fired (%9.6f)", i, d.Seconds())
 		}
 	}
 }
@@ -208,12 +172,12 @@ func TestSuspicion_Timer_ZeroK(t *testing.T) {
 	}
 
 	{
-		var sel4 int
+		var sel1 int
 		dst.Select(theRealWorld(),
-			dst.OnRecv(ch, func(_ struct{}, _ bool) { sel4 = 1 }),
-			dst.OnRecv(theRealWorld().After(50*time.Millisecond), func(_ time.Time, _ bool) { sel4 = 2 }),
+			dst.OnRecv(ch, func(_ struct{}, _ bool) { sel1 = 1 }),
+			dst.OnRecv(theRealWorld().After(50*time.Millisecond), func(_ time.Time, _ bool) { sel1 = 2 }),
 		)
-		switch sel4 {
+		switch sel1 {
 		case 1:
 		case 2:
 			t.Fatalf("should have fired")
@@ -236,12 +200,12 @@ func TestSuspicion_Timer_Immediate(t *testing.T) {
 
 	// Wait a little while since the function gets called in a goroutine.
 	{
-		var sel5 int
+		var sel2 int
 		dst.Select(theRealWorld(),
-			dst.OnRecv(ch, func(_ struct{}, _ bool) { sel5 = 1 }),
-			dst.OnRecv(theRealWorld().After(25*time.Millisecond), func(_ time.Time, _ bool) { sel5 = 2 }),
+			dst.OnRecv(ch, func(_ struct{}, _ bool) { sel2 = 1 }),
+			dst.OnRecv(theRealWorld().After(25*time.Millisecond), func(_ time.Time, _ bool) { sel2 = 2 }),
 		)
-		switch sel5 {
+		switch sel2 {
 		case 1:
 		case 2:
 			t.Fatalf("should have fired")

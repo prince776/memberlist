@@ -536,19 +536,7 @@ func (m *Memberlist) handleCommand(buf []byte, from net.Addr, timestamp time.Tim
 		m.msgQueueLock.Unlock()
 
 		// Notify of pending message
-		{
-			var sel3 int
-			dst.Select(m.world(),
-				dst.OnSend(m.handoffCh, struct{}{}, func() { sel3 = 1 }),
-				dst.Default(func() { sel3 = 2 }),
-			)
-			switch sel3 {
-			case 1:
-			case 2:
-			default:
-				panic("dstmigrate: no select case ran")
-			}
-		}
+		m.handoffCh.TrySend(struct{}{})
 
 	default:
 		m.logger.Printf("[ERR] memberlist: msg type (%d) not supported %s", msgType, LogAddress(from))
@@ -578,12 +566,12 @@ func (m *Memberlist) getNextMessage() (msgHandoff, bool) {
 func (m *Memberlist) packetHandler() {
 	for {
 		{
-			var sel4 int
+			var sel3 int
 			dst.Select(m.world(),
-				dst.OnRecv(m.handoffCh, func(_ struct{}, _ bool) { sel4 = 1 }),
-				dst.OnRecv(m.shutdownCh, func(_ struct{}, _ bool) { sel4 = 2 }),
+				dst.OnRecv(m.handoffCh, func(_ struct{}, _ bool) { sel3 = 1 }),
+				dst.OnRecv(m.shutdownCh, func(_ struct{}, _ bool) { sel3 = 2 }),
 			)
-			switch sel4 {
+			switch sel3 {
 			case 1:
 				for {
 					msg, ok := m.getNextMessage()
@@ -735,12 +723,12 @@ func (m *Memberlist) handleIndirectPing(buf []byte, from net.Addr) {
 	if ind.Nack {
 		m.world().Go(func() {
 			{
-				var sel5 int
+				var sel4 int
 				dst.Select(m.world(),
-					dst.OnRecv(cancelCh, func(_ struct{}, _ bool) { sel5 = 1 }),
-					dst.OnRecv(m.world().After(m.config.ProbeTimeout), func(_ time.Time, _ bool) { sel5 = 2 }),
+					dst.OnRecv(cancelCh, func(_ struct{}, _ bool) { sel4 = 1 }),
+					dst.OnRecv(m.world().After(m.config.ProbeTimeout), func(_ time.Time, _ bool) { sel4 = 2 }),
 				)
-				switch sel5 {
+				switch sel4 {
 				case 1:
 					return
 				case 2:

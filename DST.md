@@ -932,23 +932,26 @@ meta, so the check at `UpdateNode` is the narrower one. A third option
 is to keep the update and send it by push-pull only, which changes what
 "broadcast" means and needs maintainers' input.
 
-### N7: a Join in flight keeps pushing state after Leave and Shutdown
+### N7: a Join in flight keeps pushing state after Shutdown
 
 *Found by round 2's hunt (§20, seed 51). The contract below is proposed
 by us.*
 
 **Summary.** `Join` tries its addresses in turn, each a push-pull with a
-TCPTimeout dial. It checks nothing between them. If `Leave` and
-`Shutdown` run while it waits on a slow address, as an agent's
-retry-join racing its own shutdown does, the Join goes on through the
-rest. Each successful exchange pushes the shut-down instance's node
-table, which is stale by then.
-- **In the hunt:** the stale table still held a node lost for good as
-  alive. The receiver had already held it dead, and took it alive again,
+TCPTimeout dial. It checks nothing between them. If `Shutdown` runs
+while it waits on a slow address, as when an agent's retry-join races
+its own shutdown, the Join goes on through the rest. Each successful
+exchange pushes the shut-down instance's node table, which is stale by
+then. `pushPullNode` doesn't check either, so a periodic push-pull whose
+tick fired just before Shutdown can also start after it. That path
+follows from the code; the hunt's case was a Join.
+- **In the hunt (seed 51):** the Join had also outlived a Leave just
+  before the Shutdown. The stale table still held a node lost for good
+  as alive. The receiver had already held it dead, and took it alive again,
   1.6s after every running process had detected the loss.
 - **More generally:** a node that has shut down shouldn't speak. Its
-  pushed state can revive the dead, re-advertise itself as alive after
-  its leave, or reintroduce old metadata.
+  pushed state can revive the dead, advertise itself as alive again, or
+  reintroduce old metadata.
 
 **Contract.** None stated. `Shutdown`'s doc says it "will stop any
 background maintenance of network activity". A Join the user started is
@@ -971,9 +974,8 @@ C20's contract and `fix-join-after-leave`'s.
 reproduction is 0 of 5. It has two parts:
 - in `Join`'s loop, before each address: if the instance has shut down,
   return what was contacted so far, with an error;
-- in `pushPullNode` itself, the same check, which also stops a periodic
-  push-pull whose tick came just before Shutdown. The plant table showed
-  that this case happens too.
+- in `pushPullNode` itself, the same check, which covers the periodic
+  push-pull too.
 
 An exchange already under way when Shutdown comes is left to finish.
 
@@ -1146,8 +1148,8 @@ issues, as far as their titles and bodies show.
 ## 14. Findings
 
 The adoption's conclusions about memberlist (base 5cd2c4b). Each finding
-has a test that fails on upstream code, and a fix behind a `bug()` switch
-(`-tags dstbugs`) that passes it; the default build keeps upstream
+has a test that fails on upstream code, and a fix behind a switch
+(`dstbugs.Fix`, `-tags dstbugs`) that passes it; the default build keeps upstream
 behaviour. Upstream drafts are in section 11, drafts only, never posted.
 
 | # | Mechanism | Test that fails upstream | Fix switch, and its result | Draft |
@@ -1156,6 +1158,8 @@ behaviour. Upstream drafts are in section 11, drafts only, never posted.
 | S7 | SendReliable returns once the bytes are buffered, unacknowledged; the receiver's single read deadline (TCPTimeout from accept) drops late bytes, contradicting "delivery is guaranteed if no error is returned" | `TestReliableLostAfterStall`: nil returned and the message lost on 10 of 10 | `fix-reliable-ack` (receiver acks after NotifyMsg, sender waits): an error on 10 of 10 | §11 S7 |
 | S10 | events are delivered after Shutdown, under the node lock; with ChannelEventDelegate and a reader that stopped at Shutdown, the lock stays held, and the instance leaks and hangs callers | `TestEventAfterShutdownWedgesNodeLock`: NumMembers wedges on 10 of 10, naturally and with the check-then-act race forced | `fix-s10-unlock` (deliver after the unlock; proposed): holds 10 of 10 in both. `fix-s10-lock` holds too, at a cost; `fix-s10-check` fails the forced race 10 of 10 | §11 S10 |
 | N3 | a split both sides declared dead doesn't heal without a rejoin; GossipToTheDeadTime only helps while a dead message is queued | baseline AgentOff seed 97 (a scenario, not yet a dedicated test) | doc fix | §11 N3 |
+| N6 (round 2) | gossip skips a message larger than a packet, so with meta near MetaMaxSize and a 512-byte UDPBufferSize, UpdateNode's alive is never broadcast: UpdateNode(0) waits for good | `TestUpdateNodeMetaTooLargeForPacket`: still waiting after 15s in 5 of 5 | `fix-meta-fits-packet` (ours: UpdateNode errors when the alive can't fit): the error at once, 5 of 5 | §11 N6 |
+| N7 (round 2) | a Join (or a push-pull whose tick came just before) starts exchanges after Shutdown and pushes the shut-down instance's stale state; in the hunt, it revived a node lost for good | `TestJoinInFlightAfterShutdown`: a learns b from its push after b's Shutdown in 5 of 5 | `fix-join-in-flight` (ours: Join's loop and pushPullNode stop once shut down): 0 of 5 | §11 N7 |
 
 Rates in the baseline (9 classes × 200 seeds, full tier):
 - S4: 1 (about 1 per 20 Everything seeds in the quick tier).
@@ -1900,6 +1904,54 @@ the hunt's large share).
 **The large share:** a twentieth of the hunt (about 15 of 300 seeds),
 with `TestDSTLarge` as their main home. The plant cells keep small
 clusters.
+
+
+### The plant table on dsttest.Plants (2026-11-28)
+
+Four runs at GOMAXPROCS=4, alongside other suites, each with its own no-plant baseline, all green:
+- **every fix on, part A:** 15:05;
+- **part B:** 11:39;
+- **without fix-reliable-ack and fix-retry-self-inc, plus `upstream-join-after-leave`:** 5:27;
+- **the two re-widened rows:** 2:04.
+
+Each plant ran 20 seeds (`merge-ignores-dead-self` 100) with KeepGoing. Every failing seed failed one of the plant's named checks; the first is shown.
+
+| Plant | Failed | First seed, by |
+|---|---|---|
+| `ack-any-seq` | 11 of 20 | 3, C15 |
+| `alive-delegate-ignored` | 14 of 20 | 1, C26 |
+| `alive-equal-inc` | 18 of 20 | 1, C1 |
+| `confirm-stops-timer` | 6 of 20 | 1, C6 |
+| `dead-as-left` | 3 of 20 | 17, C4 |
+| `fallback-never` | 17 of 20 | 1, C25 |
+| `false-deaths` | 13 of 20 | 1, C18 |
+| `join-counts-failures` | 6 of 20 | 9, C16 |
+| `join-on-suspect` | 17 of 20 | 1, C9 |
+| `keyring-keeps-removed` | 5 of 20 | 3, C22 |
+| `late-silent-suspicion` | 14 of 20 | 1, C19 |
+| `leave-stale-inc` | 12 of 20 | 1, C12 |
+| `merge-bumps-inc` | 10 of 20 | 1, C10 |
+| `merge-ignores-dead-self` | 2 of 100 | 59, C5 |
+| `merge-ignores-refusal` | 3 of 20 | 9, C5 |
+| `meta-truncated` | 4 of 20 | 3, C5 |
+| `pushpull-handler-leaks` | 6 of 20 | 2, C24 |
+| `pushpull-no-userstate` | 10 of 20 | 1, C11 |
+| `pushpull-revives-dead` | 7 of 20 | 1, C19 |
+| `pushpull-skips-new` | 8 of 20 | 1, C5 |
+| `reclaim-ignores-state` | 2 of 20 | 4, C23 |
+| `refute-no-bump` | 19 of 20 | 1, C3 |
+| `reliable-acks-undelivered` | 9 of 20 | 6, C14 |
+| `reliable-drops-tail` | 2 of 20 | 6, C14 |
+| `suspect-self` | 18 of 20 | 1, C2 |
+| `suspicion-early` | 16 of 20 | 1, C7 |
+| `update-stale-inc` | 10 of 20 | 1, C13 |
+| `upstream-fallback-deadline` | 17 of 20 | 1, C17 |
+| `upstream-join-after-leave` | 12 of 20 | 1, C20 |
+| `upstream-join-in-flight` | 8 of 20 | 1, C27 |
+| `upstream-merge-refusal` | 6 of 20 | 9, C16 |
+| `upstream-node-state` | 17 of 20 | 1, C21 |
+
+Weak against this budget: `merge-ignores-dead-self` (2 of 100, by C5 both times), `reclaim-ignores-state` and `reliable-drops-tail` (2 of 20). Their 100-seed cells are in the combined run below.
 
 ### Where it paused (2026-11-28)
 

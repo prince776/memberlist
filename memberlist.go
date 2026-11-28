@@ -290,6 +290,9 @@ func Create(conf *Config) (*Memberlist, error) {
 // none could be reached. If an error is returned, the node did not successfully
 // join the cluster.
 func (m *Memberlist) Join(existing []string) (int, error) {
+	if fixed("fix-join-after-leave") && m.hasLeft() {
+		return 0, errLeft // Leave is final for this instance: create a new one
+	}
 	numSuccess := 0
 	var errs error
 	for _, exist := range existing {
@@ -308,6 +311,9 @@ func (m *Memberlist) Join(existing []string) (int, error) {
 				err = fmt.Errorf("failed to join %s: %v", a.Addr, err)
 				errs = multierror.Append(errs, err)
 				m.logger.Printf("[DEBUG] memberlist: %v", err)
+				if bug("join-counts-failures") {
+					numSuccess++
+				}
 				continue
 			}
 			numSuccess++
@@ -524,6 +530,10 @@ func (m *Memberlist) LocalNode() *Node {
 	m.nodeLock.RLock()
 	defer m.nodeLock.RUnlock()
 	state := m.nodeMap[m.config.Name]
+	if fixed("fix-copy-nodes") {
+		n := state.Node
+		return &n
+	}
 	return &state.Node
 }
 
@@ -560,7 +570,15 @@ func (m *Memberlist) UpdateNode(timeout time.Duration) error {
 		a.Incarnation = 0
 	}
 	notifyCh := dst.MakeChan[struct{}](m.world(), 0)
+	m.dstSelfRace("update")
 	m.aliveNode(&a, notifyCh, true)
+	// S2's candidate fix: a refutation that took a higher incarnation in
+	// between made aliveNode drop ours; advertise again above it.
+	for try := 0; fixed("fix-retry-self-inc") && try < 3 && m.selfIncAbove(a.Incarnation); try++ {
+		a.Incarnation = m.nextIncarnation()
+		notifyCh = dst.MakeChan[struct{}](m.world(), 0)
+		m.aliveNode(&a, notifyCh, true)
+	}
 
 	// Wait for the broadcast or a timeout
 	if m.anyAlive() {
@@ -645,7 +663,10 @@ func (m *Memberlist) Members() []*Node {
 
 	nodes := make([]*Node, 0, len(m.nodes))
 	for _, n := range m.nodes {
-		if !n.DeadOrLeft() {
+		if !n.DeadOrLeft() && fixed("fix-copy-nodes") {
+			c := n.Node
+			nodes = append(nodes, &c)
+		} else if !n.DeadOrLeft() {
 			nodes = append(nodes, &n.Node)
 		}
 	}
@@ -713,7 +734,20 @@ func (m *Memberlist) Leave(timeout time.Duration) error {
 			Node:        name,
 			From:        name,
 		}
+		m.dstSelfRace("leave")
 		m.deadNode(&d)
+		// S3's candidate fix: likewise for the leave's dead message.
+		for try := 0; fixed("fix-retry-self-inc") && try < 3; try++ {
+			m.nodeLock.RLock()
+			s := m.nodeMap[name]
+			left, inc := s.State == StateLeft, s.Incarnation
+			m.nodeLock.RUnlock()
+			if left {
+				break
+			}
+			d.Incarnation = inc
+			m.deadNode(&d)
+		}
 
 		// Block until the broadcast goes out
 		if m.anyAlive() {

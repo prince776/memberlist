@@ -526,6 +526,14 @@ HANDLE_REMOTE_FAILURE:
 	if (!disableTcpPings) && (node.PMax >= 3) {
 		m.world().Go(func() {
 			defer fallbackCh.Close()
+			if bug("fallback-never") {
+				return
+			}
+			deadline := deadline
+			if fixed("fix-fallback-deadline") {
+				deadline = m.world().Now().Add(probeInterval) // #149's proposal
+			}
+			m.dstFallback(node.Name, deadline)
 			didContact, err := m.sendPingAndWaitForAck(node.FullAddress(), ping, deadline)
 			if err != nil {
 				var to string
@@ -1156,7 +1164,7 @@ func (m *Memberlist) aliveNode(a *alive, notify dst.Chan[struct{}], bootstrap bo
 				m.world().Since(state.StateChange) > m.config.DeadNodeReclaimTime)
 
 			// Allow the address to be updated if a dead node is being replaced.
-			if state.State == StateLeft || (state.State == StateDead && canReclaim) {
+			if state.State == StateLeft || (state.State == StateDead && canReclaim) || bug("reclaim-ignores-state") && a.Incarnation >= state.Incarnation {
 				m.logger.Printf("[INFO] memberlist: Updating address for left or failed node %s from %v:%d to %v:%d",
 					state.Name, state.Addr, state.Port, net.IP(a.Addr), a.Port)
 				updatesNode = true
@@ -1239,11 +1247,17 @@ func (m *Memberlist) aliveNode(a *alive, notify dst.Chan[struct{}], bootstrap bo
 		// Update the state and incarnation number
 		state.Incarnation = a.Incarnation
 		state.Meta = a.Meta
+		if bug("meta-truncated") && !isLocalNode && len(state.Meta) > 256 {
+			state.Meta = state.Meta[:256]
+		}
 		state.Addr = a.Addr
 		state.Port = a.Port
 		if state.State != StateAlive {
 			state.State = StateAlive
 			state.StateChange = m.world().Now()
+		}
+		if fixed("fix-node-state") {
+			state.Node.State = state.State
 		}
 	}
 
@@ -1312,6 +1326,9 @@ func (m *Memberlist) suspectNode(s *suspect) {
 	// Update the state
 	state.Incarnation = s.Incarnation
 	state.State = StateSuspect
+	if fixed("fix-node-state") {
+		state.Node.State = state.State
+	}
 	changeTime := m.world().Now()
 	state.StateChange = changeTime
 
@@ -1413,6 +1430,9 @@ func (m *Memberlist) deadNode(d *dead) {
 	} else {
 		state.State = StateDead
 	}
+	if fixed("fix-node-state") {
+		state.Node.State = state.State
+	}
 	state.StateChange = m.world().Now()
 
 	// Notify of death
@@ -1427,6 +1447,9 @@ func (m *Memberlist) mergeState(remote []pushNodeState) {
 	for _, r := range remote {
 		if bug("dead-as-left") && r.State == StateDead {
 			r.State = StateLeft
+		}
+		if bug("merge-ignores-dead-self") && r.Name == m.config.Name && r.State != StateAlive {
+			continue // never refuted: a stale death of ours stays
 		}
 		switch r.State {
 		case StateAlive:

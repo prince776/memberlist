@@ -1,6 +1,9 @@
 package memberlist
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // dstHooks are the deterministic simulation tests' window into memberlist
 // (DST.md): set through Config.dstHooks (unexported, so not part of the
@@ -21,6 +24,16 @@ type dstHooks struct {
 	dialed func(m *Memberlist)
 	// notifying runs just before an event is handed to the EventDelegate.
 	notifying func(m *Memberlist, t NodeEventType, n *Node)
+	// fallback runs when a probe's TCP fallback ping of target starts,
+	// with the deadline it was given (both on the local clock).
+	fallback func(m *Memberlist, target string, deadline time.Time)
+	// selfRace runs in UpdateNode ("update") and Leave ("leave") between
+	// taking the local node's incarnation and applying it, without the
+	// node lock: where a refutation can come in between (S2, S3).
+	selfRace func(m *Memberlist, op string)
+	// pushPull runs as an incoming push-pull's handler starts (delta 1)
+	// and returns (-1), and when it refuses one as too many (refused).
+	pushPull func(m *Memberlist, delta int, refused bool)
 }
 
 func (m *Memberlist) dstChanged(name string) {
@@ -51,4 +64,31 @@ func (m *Memberlist) dstNotifying(t NodeEventType, n *Node) {
 	if h := m.config.dstHooks; h != nil && h.notifying != nil {
 		h.notifying(m, t, n)
 	}
+}
+
+func (m *Memberlist) dstFallback(target string, deadline time.Time) {
+	if h := m.config.dstHooks; h != nil && h.fallback != nil {
+		h.fallback(m, target, deadline)
+	}
+}
+
+func (m *Memberlist) dstSelfRace(op string) {
+	if h := m.config.dstHooks; h != nil && h.selfRace != nil {
+		h.selfRace(m, op)
+	}
+}
+
+func (m *Memberlist) dstPushPull(delta int, refused bool) {
+	if h := m.config.dstHooks; h != nil && h.pushPull != nil {
+		h.pushPull(m, delta, refused)
+	}
+}
+
+// fixed reports whether the candidate fix name ("fix-...") is on and not
+// overridden by its "upstream-..." switch, which keeps upstream's
+// behaviour while the checks stay as strict as with the fix: a check that
+// only the fix satisfies is shown to fail on upstream that way
+// (dst_bugs_test.go).
+func fixed(name string) bool {
+	return bug(name) && !bug("upstream-"+strings.TrimPrefix(name, "fix-"))
 }

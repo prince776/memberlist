@@ -626,3 +626,313 @@ edit('state.go',
 	defer m.flushEvents() // after the unlock (S10's fix-s10-unlock)
 	m.nodeLock.Lock()'''),
 )
+
+# ---- S1 (DST.md 7, round 2 A7): Node.State kept with the node map's ----
+edit('state.go',
+    ('''		if state.State != StateAlive {
+			state.State = StateAlive
+			state.StateChange = m.world().Now()
+		}
+''', '''		if state.State != StateAlive {
+			state.State = StateAlive
+			state.StateChange = m.world().Now()
+		}
+		if fixed("fix-node-state") {
+			state.Node.State = state.State
+		}
+'''),
+    ('''	state.State = StateSuspect
+	changeTime := m.world().Now()''', '''	state.State = StateSuspect
+	if fixed("fix-node-state") {
+		state.Node.State = state.State
+	}
+	changeTime := m.world().Now()'''),
+    ('''	if d.Node == d.From {
+		state.State = StateLeft
+	} else {
+		state.State = StateDead
+	}
+''', '''	if d.Node == d.From {
+		state.State = StateLeft
+	} else {
+		state.State = StateDead
+	}
+	if fixed("fix-node-state") {
+		state.Node.State = state.State
+	}
+'''),
+)
+
+# ---- #132 (round 2 A1): a refused join returns an error (fix-merge-refusal) ----
+edit('net.go',
+    ('''		join, remoteNodes, userState, err := m.readRemoteState(bufConn, dec)
+		if err != nil {
+			m.logger.Printf("[ERR] memberlist: Failed to read remote state: %s %s", err, LogConn(conn))
+			return
+		}
+''', '''		join, remoteNodes, userState, err := m.readRemoteState(bufConn, dec)
+		if err != nil {
+			m.logger.Printf("[ERR] memberlist: Failed to read remote state: %s %s", err, LogConn(conn))
+			return
+		}
+
+		// #132's candidate fix: ask the merge delegate before sending our
+		// state, so a refused joiner gets an error, not the cluster.
+		asked := false
+		if fixed("fix-merge-refusal") && join {
+			if err := m.verifyProtocol(remoteNodes); err != nil {
+				m.logger.Printf("[ERR] memberlist: Failed push/pull merge: %s %s", err, LogConn(conn))
+				return
+			}
+			if err := m.notifyMerge(remoteNodes); err != nil {
+				m.logger.Printf("[ERR] memberlist: Refused push/pull merge: %s %s", err, LogConn(conn))
+				return
+			}
+			asked = true
+		}
+'''),
+    ('''		if err := m.mergeRemoteState(join, remoteNodes, userState); err != nil {
+			m.logger.Printf("[ERR] memberlist: Failed push/pull merge: %s %s", err, LogConn(conn))
+			return
+		}''', '''		if err := m.mergeRemote(join, join && !asked, remoteNodes, userState); err != nil {
+			m.logger.Printf("[ERR] memberlist: Failed push/pull merge: %s %s", err, LogConn(conn))
+			return
+		}'''),
+    ('''func (m *Memberlist) mergeRemoteState(join bool, remoteNodes []pushNodeState, userBuf []byte) error {
+	if err := m.verifyProtocol(remoteNodes); err != nil {
+		return err
+	}
+
+	// Invoke the merge delegate if any
+	if join && m.config.Merge != nil {
+		nodes := make([]*Node, len(remoteNodes))''', '''func (m *Memberlist) mergeRemoteState(join bool, remoteNodes []pushNodeState, userBuf []byte) error {
+	return m.mergeRemote(join, join, remoteNodes, userBuf)
+}
+
+// mergeRemote is mergeRemoteState, asking the merge delegate only if ask.
+func (m *Memberlist) mergeRemote(join, ask bool, remoteNodes []pushNodeState, userBuf []byte) error {
+	if err := m.verifyProtocol(remoteNodes); err != nil {
+		return err
+	}
+
+	// Invoke the merge delegate if any
+	if ask {
+		if err := m.notifyMerge(remoteNodes); err != nil {
+			return err
+		}
+	}
+
+	// Merge the membership state
+	m.mergeState(remoteNodes)
+
+	// Invoke the delegate for user state
+	if userBuf != nil && m.config.Delegate != nil {
+		m.config.Delegate.MergeRemoteState(userBuf, join)
+	}
+	return nil
+}
+
+// notifyMerge asks the merge delegate, if any, about a join's peers.
+func (m *Memberlist) notifyMerge(remoteNodes []pushNodeState) error {
+	if m.config.Merge != nil {
+		nodes := make([]*Node, len(remoteNodes))'''),
+    ('''		if err := m.config.Merge.NotifyMerge(nodes); err != nil {
+			return err
+		}
+	}
+
+	// Merge the membership state
+	m.mergeState(remoteNodes)
+
+	// Invoke the delegate for user state
+	if userBuf != nil && m.config.Delegate != nil {
+		m.config.Delegate.MergeRemoteState(userBuf, join)
+	}
+	return nil
+}''', '''		return m.config.Merge.NotifyMerge(nodes)
+	}
+	return nil
+}'''),
+)
+edit('memberlist.go',
+    ('''				m.logger.Printf("[DEBUG] memberlist: %v", err)
+				continue
+			}
+			numSuccess++''', '''				m.logger.Printf("[DEBUG] memberlist: %v", err)
+				if bug("join-counts-failures") {
+					numSuccess++
+				}
+				continue
+			}
+			numSuccess++'''),
+)
+
+# plant for C16's second half (C5 with foreign nodes split off)
+edit('net.go',
+    ('''			if err := m.notifyMerge(remoteNodes); err != nil {
+				m.logger.Printf("[ERR] memberlist: Refused push/pull merge: %s %s", err, LogConn(conn))
+				return
+			}''', '''			if err := m.notifyMerge(remoteNodes); err != nil {
+				m.logger.Printf("[ERR] memberlist: Refused push/pull merge: %s %s", err, LogConn(conn))
+				if bug("merge-ignores-refusal") {
+					m.mergeState(remoteNodes)
+				}
+				return
+			}'''),
+)
+
+# ---- #149 (round 2 A2): the TCP fallback's deadline from its own start ----
+edit('state.go',
+    ('''		m.world().Go(func() {
+			defer fallbackCh.Close()
+			didContact, err := m.sendPingAndWaitForAck(node.FullAddress(), ping, deadline)''', '''		m.world().Go(func() {
+			defer fallbackCh.Close()
+			if bug("fallback-never") {
+				return
+			}
+			deadline := deadline
+			if fixed("fix-fallback-deadline") {
+				deadline = m.world().Now().Add(probeInterval) // #149's proposal
+			}
+			m.dstFallback(node.Name, deadline)
+			didContact, err := m.sendPingAndWaitForAck(node.FullAddress(), ping, deadline)'''),
+)
+
+# ---- #217/#140 (round 2 A5): Join after Leave errors (fix-join-after-leave) ----
+edit('memberlist.go',
+    ('''func (m *Memberlist) Join(existing []string) (int, error) {
+	numSuccess := 0''', '''func (m *Memberlist) Join(existing []string) (int, error) {
+	if fixed("fix-join-after-leave") && m.hasLeft() {
+		return 0, errLeft // Leave is final for this instance: create a new one
+	}
+	numSuccess := 0'''),
+)
+
+# ---- S2/S3 (round 2 A6): a refutation racing UpdateNode or Leave ----
+edit('memberlist.go',
+    ('''	if bug("update-stale-inc") {
+		a.Incarnation = 0
+	}
+	notifyCh := dst.MakeChan[struct{}](m.world(), 0)
+	m.aliveNode(&a, notifyCh, true)''', '''	if bug("update-stale-inc") {
+		a.Incarnation = 0
+	}
+	notifyCh := dst.MakeChan[struct{}](m.world(), 0)
+	m.dstSelfRace("update")
+	m.aliveNode(&a, notifyCh, true)
+	// S2's candidate fix: a refutation that took a higher incarnation in
+	// between made aliveNode drop ours; advertise again above it.
+	for try := 0; fixed("fix-retry-self-inc") && try < 3 && m.selfIncAbove(a.Incarnation); try++ {
+		a.Incarnation = m.nextIncarnation()
+		notifyCh = dst.MakeChan[struct{}](m.world(), 0)
+		m.aliveNode(&a, notifyCh, true)
+	}'''),
+    ('''			From:        name,
+		}
+		m.deadNode(&d)
+''', '''			From:        name,
+		}
+		m.dstSelfRace("leave")
+		m.deadNode(&d)
+		// S3's candidate fix: likewise for the leave's dead message.
+		for try := 0; fixed("fix-retry-self-inc") && try < 3; try++ {
+			m.nodeLock.RLock()
+			s := m.nodeMap[name]
+			left, inc := s.State == StateLeft, s.Incarnation
+			m.nodeLock.RUnlock()
+			if left {
+				break
+			}
+			d.Incarnation = inc
+			m.deadNode(&d)
+		}
+'''),
+)
+
+# plant for C19 (round 2 A4): push-pull sends a dead node as alive
+edit('net.go',
+    ('''		localNodes[idx].State = n.State
+''', '''		localNodes[idx].State = n.State
+		if bug("pushpull-revives-dead") && n.State == StateDead {
+			localNodes[idx].State = StateAlive
+		}
+'''),
+)
+
+# plant for C18 (round 2 A3, #311): push-pull's news of our own death is ignored
+edit('state.go',
+    ('''		if bug("dead-as-left") && r.State == StateDead {
+			r.State = StateLeft
+		}
+		switch r.State {''', '''		if bug("dead-as-left") && r.State == StateDead {
+			r.State = StateLeft
+		}
+		if bug("merge-ignores-dead-self") && r.Name == m.config.Name && r.State != StateAlive {
+			continue // never refuted: a stale death of ours stays
+		}
+		switch r.State {'''),
+)
+
+# plant for big meta (round 2 A10): another node's meta stored truncated.
+# (Truncating it in push-pull instead heals itself: the node refutes an
+# alive about itself whose meta isn't its own.)
+edit('state.go',
+    ('''		// Update the state and incarnation number
+		state.Incarnation = a.Incarnation
+		state.Meta = a.Meta''', '''		// Update the state and incarnation number
+		state.Incarnation = a.Incarnation
+		state.Meta = a.Meta
+		if bug("meta-truncated") && !isLocalNode && len(state.Meta) > 256 {
+			state.Meta = state.Meta[:256]
+		}'''),
+)
+
+# plant for C23 (round 2 A12): an address change accepted whatever the state
+edit('state.go',
+    ('''			if state.State == StateLeft || (state.State == StateDead && canReclaim) {''', '''			if state.State == StateLeft || (state.State == StateDead && canReclaim) || bug("reclaim-ignores-state") && a.Incarnation >= state.Incarnation {'''),
+)
+
+# ---- round 2 A14: push-pull handlers counted (hook), and a planted leak ----
+edit('net.go',
+    ('''		numConcurrent := m.pushPullReq.Add(1)
+		defer m.pushPullReq.Add(^uint32(0))
+
+		// Check if we have too many open push/pull requests
+		if numConcurrent >= maxPushPullRequests {
+			m.logger.Printf("[ERR] memberlist: Too many pending push/pull requests")
+			return
+		}''', '''		numConcurrent := m.pushPullReq.Add(1)
+		m.dstPushPull(1, false)
+		defer m.dstPushPull(-1, false)
+		if !bug("pushpull-handler-leaks") {
+			defer m.pushPullReq.Add(^uint32(0))
+		}
+
+		// Check if we have too many open push/pull requests
+		if numConcurrent >= maxPushPullRequests {
+			m.dstPushPull(0, true)
+			m.logger.Printf("[ERR] memberlist: Too many pending push/pull requests")
+			return
+		}'''),
+)
+
+# ---- S6/#306 (round 2 A16): Members and LocalNode hand out copies (fix-copy-nodes) ----
+edit('memberlist.go',
+    ('''	state := m.nodeMap[m.config.Name]
+	return &state.Node
+}''', '''	state := m.nodeMap[m.config.Name]
+	if fixed("fix-copy-nodes") {
+		n := state.Node
+		return &n
+	}
+	return &state.Node
+}'''),
+    ('''		if !n.DeadOrLeft() {
+			nodes = append(nodes, &n.Node)
+		}''', '''		if !n.DeadOrLeft() && fixed("fix-copy-nodes") {
+			c := n.Node
+			nodes = append(nodes, &c)
+		} else if !n.DeadOrLeft() {
+			nodes = append(nodes, &n.Node)
+		}'''),
+)

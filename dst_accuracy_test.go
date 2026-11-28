@@ -14,9 +14,10 @@ package memberlist
 // false deaths over the run is at most 1e-3, where
 //
 //   - a probe of j by i fails only if the direct ping (UDP both ways, and
-//     both slow-link delays inside the probe timeout), the TCP fallback
-//     (protocol 3 or above on both, TCP pings on, inside the rest of the
-//     probe interval; any segment loss or reset counted fatal) and all k
+//     both slow-link delays inside the probe timeout, or the probe
+//     interval if shorter), the TCP fallback (protocol 3 or above on both,
+//     TCP pings on, inside the rest of the probe interval, or a whole one
+//     with #149's fix; any segment loss or reset counted fatal) and all k
 //     indirect probes (four datagrams through a random peer) fail;
 //   - a suspicion becomes a death if all λ transmissions of i's suspect
 //     message, or all λ of j's refutation, are lost, where λ is
@@ -57,6 +58,7 @@ type declaration struct {
 	suspecter, accused string
 	accusedBoot        int
 	accusedShut        bool
+	accusedMoved       bool // the suspecter held it at an address it no longer runs at
 	accusedStarted     time.Time
 	window             time.Duration
 	pushPull           time.Duration // the part of window that covers stale state from push-pull
@@ -98,6 +100,7 @@ func (c *cluster) onDeclared(a *agent, name string, inc uint32, conf, k int, ela
 	c.declared = append(c.declared, declaration{
 		at: c.h.World().Now(), suspecter: a.nd.name, accused: name,
 		accusedBoot: nd.boot, accusedShut: nd.shut || nd.ml == nil || nd.ml.hasLeft(), accusedStarted: nd.started,
+		accusedMoved: a.ml.nodeMap[name] != nil && a.ml.nodeMap[name].Addr.String() != nd.ip,
 		// A suspicion can come from stale state: memberlist merges a remote
 		// Dead from push-pull as a suspicion, so a partition's declarations
 		// travel on for a push-pull interval after it heals.
@@ -128,6 +131,10 @@ func (c *cluster) model(recovery bool) probeModel {
 	conf := c.k.config(nil, "x", "10.0.0.1", 0)
 	n := len(c.nodes)
 	pt, pi, rtt := conf.ProbeTimeout, conf.ProbeInterval, c.k.rtt99
+	fallback := pi - pt // the TCP fallback's time: what's left of the probe interval
+	if bug("fix-fallback-deadline") {
+		fallback = pi // #149's fix: a probe interval from its own start
+	}
 	ms := c.minSuspicion()
 	lam := float64(retransmitLimit(conf.RetransmitMult, n))
 	udpLoss, reset := sw.UDPLossProb, sw.ResetProb
@@ -196,12 +203,12 @@ func (c *cluster) model(recovery bool) probeModel {
 	}
 	m.pFail = func(i, j *node) float64 {
 		direct := 1.0
-		if rt(i, j)+rtt <= pt {
-			direct = 1 - ok(pd(i, j), pd(j, i), stall(j, pt-rtt))
+		if wait := min(pt, pi); rt(i, j)+rtt <= wait { // the ack handler expires at the probe interval
+			direct = 1 - ok(pd(i, j), pd(j, i), stall(j, wait-rtt))
 		}
 		tcp := 1.0
-		if !conf.DisableTcpPings && c.k.protocol[i.i] >= 3 && c.k.protocol[j.i] >= 3 && 2*rt(i, j)+2*rtt <= pi-pt {
-			tcp = 1 - ok(link(i, j).Loss, link(j, i).Loss, reset, reset, reset, reset, stall(j, pi-pt-rtt))
+		if !conf.DisableTcpPings && c.k.protocol[i.i] >= 3 && c.k.protocol[j.i] >= 3 && 2*rt(i, j)+2*rtt <= fallback {
+			tcp = 1 - ok(link(i, j).Loss, link(j, i).Loss, reset, reset, reset, reset, stall(j, fallback-rtt))
 		}
 		indirect := 1.0
 		if kk := min(conf.IndirectChecks, n-2); kk > 0 {
@@ -279,6 +286,8 @@ func (c *cluster) excused(d declaration) string {
 	switch {
 	case d.accusedShut:
 		return "the accused had left"
+	case d.accusedMoved:
+		return "the accused had moved: its process at that address was gone"
 	case d.accusedStarted.After(from):
 		return "the accused's process was young"
 	case overlaps(acc.m.Downtime(), from, d.at), overlaps(sus.m.Downtime(), from, d.at):

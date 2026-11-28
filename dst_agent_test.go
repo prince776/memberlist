@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/prince776/go-dst-kit/dst"
@@ -36,6 +37,12 @@ type agent struct {
 	delegate *delegate
 
 	eventAfterShutdown bool // N1: this process delivered an event after Shutdown
+
+	drawn uint32 // the incarnation UpdateNode or Leave last took (selfRace hook; S2, S3)
+
+	pushPulls int // incoming push-pull handlers running (C24)
+
+	unbounded bool // N5: a TCP fallback of this process dialed with no timeout
 }
 
 // NotifyJoin, NotifyLeave and NotifyUpdate are its EventDelegate.
@@ -55,13 +62,58 @@ func (a *agent) NotifyLeave(n *Node) {
 
 func (a *agent) NotifyUpdate(n *Node) { a.c.onEvent(a, NodeUpdate, n) }
 
-// agent runs a booted node's agent: retry-join, then reconnect.
+// meta is the process's meta after its seq-th update: a foreign node's
+// marked, a big state seed's padded to near MetaMaxSize.
+func (a *agent) meta(seq int) []byte {
+	m := fmt.Sprintf("%d:%d", a.boot, seq)
+	if a.nd.foreign {
+		m = foreignMeta + m
+	}
+	if a.c.k.bigState {
+		m += "/" + strings.Repeat("m", MetaMaxSize-12-len(m))
+	}
+	return []byte(m)
+}
+
+// agent runs a booted node's agent: retry-join, then reconnect. A
+// foreign node also tries the members at each round: they refuse it.
 func (c *cluster) agent(w *dst.World, a *agent) {
 	retry := time.Duration(float64(30*time.Second) * c.k.scale)
 	others := c.addrs(a.nd)
+	if bug("late-silent-suspicion") && a.nd.i == 0 {
+		// A planted bug for C19's second half, in the harness: just before
+		// the recovery phase ends, the first node silently holds another
+		// dead (no broadcast, no hook), too late for push-pull to correct.
+		w.GoNamed("late-silent-suspicion", func() {
+			w.Sleep(max(0, c.start.Add(c.runFor-50*time.Millisecond).Sub(c.h.World().Now())))
+			if !c.current(a) {
+				return
+			}
+			a.ml.nodeLock.Lock()
+			for _, s := range a.ml.nodes {
+				if s.Name != a.nd.name && s.State == StateAlive {
+					s.State = StateSuspect
+					break
+				}
+			}
+			a.ml.nodeLock.Unlock()
+		})
+	}
 	w.GoNamed("retry-join", func() {
-		for len(others) > 0 && !a.ml.hasShutdown() {
-			if n, _ := a.ml.Join(others); n > 0 {
+		for (len(others) > 0 || a.nd.foreign) && !a.ml.hasShutdown() {
+			joined := false
+			if a.nd.foreign {
+				joined = c.joinRefused(a)
+				if len(others) == 0 && c.split() {
+					joined = true // no cluster of its own to join
+				}
+			}
+			if len(others) > 0 {
+				if n, _ := a.ml.Join(others); n > 0 {
+					joined = true
+				}
+			}
+			if joined {
 				c.h.Sometimes("node joined at boot")
 				break
 			}
@@ -74,6 +126,15 @@ func (c *cluster) agent(w *dst.World, a *agent) {
 			w.Sleep(c.k.reconnect)
 			if a.ml.hasShutdown() {
 				return
+			}
+			if c.k.joinSeeds > 0 && len(others) > 0 && a.ml.NumMembers() <= 1 {
+				// Alone, with join seeds: every peer it knew left (and came
+				// back as a new process that doesn't know it). Serf would
+				// stay alone; rejoin the seeds, as dskit's rejoin does.
+				if n, _ := a.ml.Join(others); n > 0 {
+					c.h.Sometimes("a node alone rejoined the seeds")
+				}
+				continue
 			}
 			var names []string
 			for name := range a.failed {
@@ -89,6 +150,26 @@ func (c *cluster) agent(w *dst.World, a *agent) {
 			}
 		}
 	})
+}
+
+// joinRefused is C16 (contract proposed by us, from #132; DST.md 17,
+// A1): a foreign node joins the members, every one of which refuses it.
+// A Join that returns nil had some contacted member accept the joiner,
+// so here it must return 0 and an error. Upstream, the refusing member
+// sends its state before asking its MergeDelegate, and the joiner counts
+// it joined: counted in the default build, a failure with the candidate
+// fix on. It reports whether the Join returned nil.
+func (c *cluster) joinRefused(a *agent) bool {
+	n, err := a.ml.Join(c.memberAddrs())
+	if n == 0 && err != nil {
+		c.h.Sometimes("C16: a refused join returned an error")
+		return false
+	}
+	c.h.Sometimes("#132: a join refused by every member returned nil")
+	if bug("fix-merge-refusal") {
+		c.h.Failf("C16: %s (boot %d): Join of the members, each of which refuses it, returned %d, %v", a.nd.name, a.boot, n, err)
+	}
+	return true
 }
 
 // joinAddr is a node's join address.

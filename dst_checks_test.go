@@ -5,6 +5,7 @@ package memberlist
 // goroutine holds a lock.
 
 import (
+	"bytes"
 	"fmt"
 	"slices"
 	"strings"
@@ -15,15 +16,30 @@ import (
 )
 
 // converged is C5: every running node sees exactly the running nodes, all
-// alive, with the incarnation each holds for itself.
+// alive, with the incarnation each holds for itself (with foreign nodes
+// split off, the running nodes of its own cluster).
 func (c *cluster) converged() error {
-	up := c.running()
+	for _, n := range c.nodes {
+		if !n.m.Dead() && !n.shut && n.ml == nil {
+			return fmt.Errorf("%s is booting", n.name)
+		}
+	}
+	for _, g := range c.groups() {
+		if err := c.convergedGroup(g); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *cluster) convergedGroup(up []*node) error {
 	var want []string
 	inc := map[string]uint32{}
+	meta := map[string][]byte{}
 	for _, n := range up {
 		want = append(want, n.name)
 		if s, ok := n.ml.nodeMap[n.name]; ok {
-			inc[n.name] = s.Incarnation
+			inc[n.name], meta[n.name] = s.Incarnation, s.Meta
 		}
 	}
 	slices.Sort(want)
@@ -39,6 +55,12 @@ func (c *cluster) converged() error {
 				wrong = append(wrong, fmt.Sprintf("%s suspect", name))
 			} else if i, ok := inc[name]; ok && s.Incarnation != i {
 				wrong = append(wrong, fmt.Sprintf("%s at incarnation %d, it says %d", name, s.Incarnation, i))
+			} else if ok && !bytes.Equal(s.Meta, meta[name]) {
+				// One incarnation, one alive message: the same meta.
+				wrong = append(wrong, fmt.Sprintf("%s with meta of %d bytes, it says %d", name, len(s.Meta), len(meta[name])))
+			} else if nd := c.byName[name]; ok && nd != nil && s.Addr.String() != nd.ip {
+				// C23 (DST.md 17, A12): one live address per name.
+				wrong = append(wrong, fmt.Sprintf("C23: %s at %v, it is at %s", name, s.Addr, nd.ip))
 			}
 		}
 		slices.Sort(got)
@@ -91,7 +113,7 @@ func (c *cluster) checkConvergence(h *dsttest.Harness) {
 			if err == nil {
 				took := w.Since(start)
 				h.Logf("memberlist: converged %v after the faults stopped (bound %v)", took, b.converge)
-				c.convergedIn = took
+				c.convergedIn, c.converged5 = took, true
 				h.Sometimes("cluster converged")
 				c.checkStates(h, w, b)
 				return
@@ -124,7 +146,18 @@ func (c *cluster) checkConvergence(h *dsttest.Harness) {
 						return
 					}
 				}
+				if c.unboundedFallback() {
+					// N5 (DST.md 18): a probe loop waits on a dial with no
+					// timeout; its node detects nothing until the dial fails.
+					h.Logf("memberlist: C5 not required: a TCP fallback dialed with no timeout (N5): %v", err)
+					h.Sometimes("C5 not required: a probe loop stalled on an unbounded dial (N5)")
+					return
+				}
 				c.logLinks()
+				if stale := c.staleDeath(); stale != "" {
+					h.Failf("C18: a stale death, %v after the faults stopped: %s (%v)", b.converge, stale, err)
+					return
+				}
 				h.Failf("C5: not converged %v after the faults stopped: %v", b.converge, err)
 				return
 			}
@@ -150,6 +183,76 @@ func (c *cluster) checkConvergence(h *dsttest.Harness) {
 	})
 }
 
+// staleDeath is C18 (DST.md 17, A3; #311): where convergence is required
+// (C5 at its bound B, C19 at the end) and fails, whether it is because a
+// running process holds another running node dead, or has forgotten it
+// (reaped it, dead): a stale death (a dead
+// message about an earlier process of the node that never reached the
+// new one, so it never refuted; with equal incarnations, C5 can't tell
+// the processes apart, so it may pass in between). B allows two push-pull
+// and two reconnect intervals for the two to meet. It names the first
+// such pair, or is "".
+func (c *cluster) staleDeath() string {
+	for _, o := range c.running() {
+		for _, x := range c.running() {
+			if o == x || !c.together(o, x) {
+				continue
+			}
+			st, ok := o.ml.nodeMap[x.name]
+			if !ok && c.reaped[procKey{o.name, o.boot, x.name}] {
+				return fmt.Sprintf("%s (boot %d) has forgotten %s (boot %d, up since %v)", o.name, o.boot, x.name, x.boot, x.started.Sub(c.start))
+			}
+			if ok && st.State == StateDead {
+				return fmt.Sprintf("%s (boot %d) holds %s (boot %d, up since %v) dead at incarnation %d since %v", o.name, o.boot, x.name, x.boot, x.started.Sub(c.start), st.Incarnation, st.StateChange.Sub(c.start))
+			}
+		}
+	}
+	return ""
+}
+
+// checkRevival is C19's first half (DST.md 17, A4; #312): once every
+// process running when a machine was lost for good holds it dead, left or
+// not at all (C6's detection), a process that has held it so since never
+// holds it alive again: nothing of it is left to come back. Upstream's
+// push-pull carries third parties' state, so a process that forgot a dead
+// node can learn it alive again from one that didn't (#312).
+func (c *cluster) checkRevival(k procKey, who string, s *nodeState, ok bool) {
+	if _, gone := c.gone[k.subject]; !gone {
+		return
+	}
+	if !ok || s.DeadOrLeft() {
+		c.notAlive[k] = true
+		return
+	}
+	if c.notAlive[k] {
+		c.h.Failf("C19: %s holds %s, lost for good and detected by every process, %s again at incarnation %d", who, k.subject, s.State.metricsString(), s.Incarnation)
+	}
+}
+
+// checkStillConverged is C19's second half: a cluster that converged in
+// the recovery phase (C5, strictly) is still converged when it ends;
+// nothing revives a gone process or kills a live one after that. Not
+// required where suspicions go on after the faults (C5's tiers).
+func (c *cluster) checkStillConverged(*dst.World) error {
+	if !c.converged5 {
+		return nil
+	}
+	err := c.converged()
+	if err == nil {
+		c.h.Sometimes("C19: still converged at the end")
+		return nil
+	}
+	if why := c.flapping(); why != "" {
+		c.h.Sometimes("C19 not required: suspicions go on after the faults")
+		return nil
+	}
+	c.logLinks()
+	if stale := c.staleDeath(); stale != "" {
+		return fmt.Errorf("C18: a stale death at the end (converged %v after the faults stopped): %s (%v)", c.convergedIn, stale, err)
+	}
+	return fmt.Errorf("C19: converged %v after the faults stopped, and no longer at the end: %v", c.convergedIn, err)
+}
+
 // rank orders states at one incarnation: an entry may only move up.
 func rank(s NodeStateType) int {
 	switch s {
@@ -166,7 +269,8 @@ func rank(s NodeStateType) int {
 type view struct {
 	inc    uint32
 	state  NodeStateType
-	leaver int // held Left: the process of the node that had left
+	leaver int    // held Left: the process of the node that had left
+	addr   string // the address it held the node at
 }
 
 // procKey names one process (node and boot) and a node it holds.
@@ -184,8 +288,10 @@ func (c *cluster) onChange(a *agent, m *Memberlist, name string) {
 	k := procKey{a.nd.name, a.boot, name}
 	who := fmt.Sprintf("%s (boot %d)", a.nd.name, a.boot)
 	s, ok := m.nodeMap[name]
+	c.checkRevival(k, who, s, ok)
 	if !ok { // reaped: its history starts afresh
 		delete(c.last, k)
+		c.reaped[k] = true
 		if a.members[name] {
 			c.h.Failf("C9: %s reaped %s while its events say it is a member", who, name)
 		}
@@ -194,7 +300,15 @@ func (c *cluster) onChange(a *agent, m *Memberlist, name string) {
 	if name == a.nd.name {
 		c.maxInc[name] = max(c.maxInc[name], s.Incarnation)
 	}
-	v := view{inc: s.Incarnation, state: s.State}
+	v := view{inc: s.Incarnation, state: s.State, addr: s.Addr.String()}
+	if nd := c.byName[name]; nd != nil && c.spec.moving {
+		// C23, its second half: a process that held a moved node at its
+		// new address never holds it alive at another again while that
+		// process of it runs (DST.md 17, A12).
+		if p, seen := c.last[k]; seen && p.addr == nd.ip && v.addr != nd.ip && s.State == StateAlive && !nd.m.Dead() && !nd.shut && nd.ml != nil {
+			c.h.Failf("C23: %s held %s at %s, where it runs, and now holds it alive at %s", who, name, nd.ip, v.addr)
+		}
+	}
 	if s.State == StateLeft {
 		v.leaver = c.leaver(name, s.Incarnation)
 	}
@@ -211,7 +325,15 @@ func (c *cluster) onChange(a *agent, m *Memberlist, name string) {
 	}
 	if p, seen := c.last[k]; seen {
 		terminalSwap := rank(v.state) == 2 && rank(p.state) == 2 && v.state != p.state
-		if v.inc < p.inc || v.inc == p.inc && (rank(v.state) < rank(p.state) || terminalSwap) {
+		// A left node's name, or a dead one's after DeadNodeReclaimTime,
+		// may be taken by a node at another address at any incarnation
+		// (memberlist's reclaim; the moving class): its history starts
+		// afresh.
+		reclaimed := v.addr != p.addr && (p.state == StateLeft || p.state == StateDead && c.k.reclaim > 0)
+		if reclaimed {
+			c.h.Sometimes("a name reclaimed at a new address")
+		}
+		if !reclaimed && (v.inc < p.inc || v.inc == p.inc && (rank(v.state) < rank(p.state) || terminalSwap)) {
 			c.h.Failf("C1: %s holds %s %s at incarnation %d, after %s at %d", who, name, v.state.metricsString(), v.inc, p.state.metricsString(), p.inc)
 		}
 	}
@@ -229,9 +351,18 @@ func (c *cluster) onChange(a *agent, m *Memberlist, name string) {
 	}
 }
 
-// statesConverged is C11: every running process holds the same user state.
+// statesConverged is C11: every running process holds the same user state
+// (of its own cluster, with foreign nodes split off).
 func (c *cluster) statesConverged() error {
-	up := c.running()
+	for _, g := range c.groups() {
+		if err := c.statesConvergedGroup(g); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *cluster) statesConvergedGroup(up []*node) error {
 	if len(up) == 0 {
 		return nil
 	}
@@ -340,11 +471,25 @@ func (c *cluster) checkStates(h *dsttest.Harness, w *dst.World, b bounds) {
 // random peer, a fast one with chance at least minDeg/(n-1), and the state
 // crosses the graph's diameter d: 2 + 3·d·⌈(n-1)/minDeg⌉ rounds.
 func (c *cluster) statesBound(b bounds) (time.Duration, string) {
+	var limit time.Duration
+	for _, g := range c.groups() {
+		l, why := c.statesBoundGroup(b, g)
+		if why != "" {
+			return 0, why
+		}
+		limit = max(limit, l)
+	}
+	return limit, ""
+}
+
+func (c *cluster) statesBoundGroup(b bounds, up []*node) (time.Duration, string) {
 	conf := c.k.config(nil, "x", "10.0.0.1", 0)
-	up := c.running()
 	n := len(up)
 	if n < 2 {
 		return b.states, ""
+	}
+	if conf.PushPullInterval == 0 {
+		return 0, "push-pull is off: user state spreads by gossip alone, best effort"
 	}
 	fast := func(x, y *node) bool {
 		rt := c.h.Link(x.ip, y.ip).Extra + c.h.Link(y.ip, x.ip).Extra + c.k.rtt99
@@ -387,7 +532,15 @@ func (c *cluster) statesBound(b bounds) (time.Duration, string) {
 // membersRight is C5's weaker form: every running node holds exactly the
 // running nodes as members (alive or suspect).
 func (c *cluster) membersRight() error {
-	up := c.running()
+	for _, g := range c.groups() {
+		if err := c.membersRightGroup(g); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *cluster) membersRightGroup(up []*node) error {
 	var want []string
 	for _, n := range up {
 		want = append(want, n.name)

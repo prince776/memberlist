@@ -322,10 +322,15 @@ func (m *Memberlist) handleConn(conn net.Conn) {
 	case pushPullMsg:
 		// Increment counter of pending push/pulls
 		numConcurrent := m.pushPullReq.Add(1)
-		defer m.pushPullReq.Add(^uint32(0))
+		m.dstPushPull(1, false)
+		defer m.dstPushPull(-1, false)
+		if !bug("pushpull-handler-leaks") {
+			defer m.pushPullReq.Add(^uint32(0))
+		}
 
 		// Check if we have too many open push/pull requests
 		if numConcurrent >= maxPushPullRequests {
+			m.dstPushPull(0, true)
 			m.logger.Printf("[ERR] memberlist: Too many pending push/pull requests")
 			return
 		}
@@ -336,12 +341,30 @@ func (m *Memberlist) handleConn(conn net.Conn) {
 			return
 		}
 
+		// #132's candidate fix: ask the merge delegate before sending our
+		// state, so a refused joiner gets an error, not the cluster.
+		asked := false
+		if fixed("fix-merge-refusal") && join {
+			if err := m.verifyProtocol(remoteNodes); err != nil {
+				m.logger.Printf("[ERR] memberlist: Failed push/pull merge: %s %s", err, LogConn(conn))
+				return
+			}
+			if err := m.notifyMerge(remoteNodes); err != nil {
+				m.logger.Printf("[ERR] memberlist: Refused push/pull merge: %s %s", err, LogConn(conn))
+				if bug("merge-ignores-refusal") {
+					m.mergeState(remoteNodes)
+				}
+				return
+			}
+			asked = true
+		}
+
 		if err := m.sendLocalState(conn, join, streamLabel); err != nil {
 			m.logger.Printf("[ERR] memberlist: Failed to push local state: %s %s", err, LogConn(conn))
 			return
 		}
 
-		if err := m.mergeRemoteState(join, remoteNodes, userState); err != nil {
+		if err := m.mergeRemote(join, join && !asked, remoteNodes, userState); err != nil {
 			m.logger.Printf("[ERR] memberlist: Failed push/pull merge: %s %s", err, LogConn(conn))
 			return
 		}
@@ -1090,6 +1113,9 @@ func (m *Memberlist) sendLocalState(conn net.Conn, join bool, streamLabel string
 		localNodes[idx].Port = n.Port
 		localNodes[idx].Incarnation = n.Incarnation
 		localNodes[idx].State = n.State
+		if bug("pushpull-revives-dead") && n.State == StateDead {
+			localNodes[idx].State = StateAlive
+		}
 		localNodes[idx].Meta = n.Meta
 		localNodes[idx].Vsn = []uint8{
 			n.PMin, n.PMax, n.PCur,
@@ -1354,12 +1380,35 @@ func (m *Memberlist) readRemoteState(bufConn io.Reader, dec *codec.Decoder) (boo
 
 // mergeRemoteState is used to merge the remote state with our local state
 func (m *Memberlist) mergeRemoteState(join bool, remoteNodes []pushNodeState, userBuf []byte) error {
+	return m.mergeRemote(join, join, remoteNodes, userBuf)
+}
+
+// mergeRemote is mergeRemoteState, asking the merge delegate only if ask.
+func (m *Memberlist) mergeRemote(join, ask bool, remoteNodes []pushNodeState, userBuf []byte) error {
 	if err := m.verifyProtocol(remoteNodes); err != nil {
 		return err
 	}
 
 	// Invoke the merge delegate if any
-	if join && m.config.Merge != nil {
+	if ask {
+		if err := m.notifyMerge(remoteNodes); err != nil {
+			return err
+		}
+	}
+
+	// Merge the membership state
+	m.mergeState(remoteNodes)
+
+	// Invoke the delegate for user state
+	if userBuf != nil && m.config.Delegate != nil {
+		m.config.Delegate.MergeRemoteState(userBuf, join)
+	}
+	return nil
+}
+
+// notifyMerge asks the merge delegate, if any, about a join's peers.
+func (m *Memberlist) notifyMerge(remoteNodes []pushNodeState) error {
+	if m.config.Merge != nil {
 		nodes := make([]*Node, len(remoteNodes))
 		for idx, n := range remoteNodes {
 			node := &Node{
@@ -1379,17 +1428,7 @@ func (m *Memberlist) mergeRemoteState(join bool, remoteNodes []pushNodeState, us
 			}
 			nodes[idx] = node
 		}
-		if err := m.config.Merge.NotifyMerge(nodes); err != nil {
-			return err
-		}
-	}
-
-	// Merge the membership state
-	m.mergeState(remoteNodes)
-
-	// Invoke the delegate for user state
-	if userBuf != nil && m.config.Delegate != nil {
-		m.config.Delegate.MergeRemoteState(userBuf, join)
+		return m.config.Merge.NotifyMerge(nodes)
 	}
 	return nil
 }

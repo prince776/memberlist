@@ -66,7 +66,18 @@ func (c *cluster) checkCompleteness(h *dsttest.Harness) {
 				err := c.detected(l)
 				if err == nil {
 					h.Logf("memberlist: %s's loss detected by every process in %v (bound %v)", l.nd.name, w.Since(l.at), d)
+					c.gone[l.nd.name] = w.Now()
+					for _, n := range c.running() {
+						if s, ok := n.ml.nodeMap[l.nd.name]; !ok || s.DeadOrLeft() {
+							c.notAlive[procKey{n.name, n.boot, l.nd.name}] = true
+						}
+					}
 					h.Sometimes("a lost machine detected by every process within D")
+					break
+				}
+				if w.Since(l.at) > d && c.unboundedFallback() {
+					h.Logf("memberlist: C6 not required: a TCP fallback dialed with no timeout (N5): %v", err)
+					h.Sometimes("C6 not required: a probe loop stalled on an unbounded dial (N5)")
 					break
 				}
 				if w.Since(l.at) > d {
@@ -101,4 +112,15 @@ func (c *cluster) nameOf(m *dsttest.Machine) string {
 		}
 	}
 	return m.Name()
+}
+
+// unboundedFallback reports whether some running process's TCP fallback
+// dialed with no timeout (N5): its probe loop may be stalled on it.
+func (c *cluster) unboundedFallback() bool {
+	for _, n := range c.running() {
+		if n.agent.unbounded {
+			return true
+		}
+	}
+	return false
 }

@@ -31,6 +31,7 @@ func setup(o dsttest.Options, spec clusterSpec) func(h *dsttest.Harness) {
 		}
 		h.Final("C14: reliable messages delivered", func(*dst.World) error { return c.checkDelivery(h) })
 		h.Final("C8: strict accuracy inside the envelope", c.checkAccuracy)
+		h.Final("C19: still converged at the end", c.checkStillConverged)
 		h.Expect("node joined at boot", "cluster converged", "user state converged", "probe completed", "message delivered", "node left and shut down")
 	}
 }
@@ -52,7 +53,7 @@ func TestDSTFull(t *testing.T) {
 	for _, cl := range faultClasses {
 		t.Run(cl.name, func(t *testing.T) {
 			spec := full
-			spec.agentOff = cl.agentOff
+			spec.agentOff, spec.foreign, spec.mass, spec.moving = cl.agentOff, cl.foreign, cl.mass, cl.moving
 			sweep(t, fullOpts(cl.f), spec)
 		})
 	}
@@ -63,16 +64,22 @@ var faultClasses = []struct {
 	name     string
 	f        dsttest.Faults
 	agentOff bool
+	foreign  bool
+	mass     bool
+	moving   bool
 }{
-	{"Smoke", dsttest.Faults{}, false},
-	{"Crashes", dsttest.Faults{Crash: true, Kill: true}, false},
-	{"Partitions", dsttest.Faults{Partition: true}, false},
-	{"Network", dsttest.Faults{Network: true}, false},
-	{"Pauses", dsttest.Faults{Pause: true}, false},
-	{"Gray", dsttest.Faults{Gray: true}, false},
-	{"Loss", dsttest.Faults{Loss: true}, false},
-	{"AgentOff", dsttest.Faults{Crash: true, Kill: true, Partition: true, Pause: true}, true},
-	{"Everything", dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true, Pause: true, Gray: true}, false},
+	{"Smoke", dsttest.Faults{}, false, false, false, false},
+	{"Crashes", dsttest.Faults{Crash: true, Kill: true}, false, false, false, false},
+	{"Partitions", dsttest.Faults{Partition: true}, false, false, false, false},
+	{"Network", dsttest.Faults{Network: true}, false, false, false, false},
+	{"Pauses", dsttest.Faults{Pause: true}, false, false, false, false},
+	{"Gray", dsttest.Faults{Gray: true}, false, false, false, false},
+	{"Loss", dsttest.Faults{Loss: true}, false, false, false, false},
+	{"AgentOff", dsttest.Faults{Crash: true, Kill: true, Partition: true, Pause: true}, true, false, false, false},
+	{"Everything", dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true, Pause: true, Gray: true}, false, false, false, false},
+	{"Foreign", dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true, Pause: true, Gray: true}, false, true, false, false},
+	{"MassRestart", dsttest.Faults{MassRestart: true, Kill: true}, false, false, true, false},
+	{"Moving", dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true}, false, false, false, true},
 }
 
 // TestDSTRelaxationReport (DST_RELAX=Class,Class): for each class, at the
@@ -97,7 +104,7 @@ func TestDSTRelaxationReport(t *testing.T) {
 		o := fullOpts(cl.f)
 		o.Seeds, o.DeterminismChecks, o.KeepGoing = 200, -1, true
 		spec := full
-		spec.agentOff = cl.agentOff
+		spec.agentOff, spec.foreign, spec.mass, spec.moving = cl.agentOff, cl.foreign, cl.mass, cl.moving
 		rep := dsttest.Sweep(o, setup(o, spec))
 		counts := map[string]int{}
 		failed := 0
@@ -211,4 +218,31 @@ func TestDSTAgentOff(t *testing.T) {
 // TestDSTEverything: every class memberlist's contract covers.
 func TestDSTEverything(t *testing.T) {
 	sweep(t, quickOpts(dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true, Pause: true, Gray: true}), quick)
+}
+
+// TestDSTForeign (A1, #132): one or two nodes of another datacenter
+// beside the cluster, whose members refuse their joins, under every
+// class Everything has.
+func TestDSTForeign(t *testing.T) {
+	spec := quick
+	spec.foreign = true
+	sweep(t, quickOpts(dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true, Pause: true, Gray: true}), spec)
+}
+
+// TestDSTMassRestart (A3, #311): most machines killed at once, now and
+// then (a power event, a fast rolling deploy), and ordinary kills; push-
+// pull off in a quarter of the seeds.
+func TestDSTMassRestart(t *testing.T) {
+	spec := quick
+	spec.mass = true
+	sweep(t, quickOpts(dsttest.Faults{MassRestart: true, Kill: true}), spec)
+}
+
+// TestDSTMoving (A12): a node whose machine went down may come back on a
+// spare machine, with a new address, under crashes, partitions and
+// network faults.
+func TestDSTMoving(t *testing.T) {
+	spec := quick
+	spec.moving = true
+	sweep(t, quickOpts(dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true}), spec)
 }

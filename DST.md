@@ -9,8 +9,9 @@ replayable from its seed.
 Base: upstream `master` at `5cd2c4b0fb09caea5de03aae1adb9c36374ef3e0`
 (2026-10-12, "Bump actions/upload-artifact (#385)").
 
-Status (2026-11-28): **concluded.** The phases ran in order, each
-reviewed:
+Status (2026-11-28): **round 2's first round built** (section 18), before
+baseline v2, which waits for the machine. The first adoption concluded
+as below; its phases ran in order, each reviewed:
 1. Migration (section 3): upstream's suite is identical before and after
    in Docker.
 2. Faults and checks (section 6): C1–C15, each caught by its own plant.
@@ -46,6 +47,7 @@ and PRs are not read until after the baseline.
 15. [Future work](#15-future-work)
 16. [Library lessons](#16-library-lessons-proposals-for-go-dst-kit-not-built)
 17. [Proposal: the next round (not built)](#17-proposal-the-next-round-not-built)
+18. [Round 1, as built](#18-round-1-as-built)
 
 ## 1. The contract, from its users' side
 
@@ -1205,3 +1207,112 @@ type Swarm struct {
    join section 14 as before.
 4. **Report** per item: built, its proof shown, its baseline counts, and
    what it found.
+
+## 18. Round 1, as built
+
+Prince's answers on section 17 (2026-11-28):
+- **Round 1:** A1–A7, A10, A12, A14 (a harness wrapper, not P2) and A16.
+- **Round 2, decided after baseline v2:** A8, A9, A11, A13, A15.
+- **P1** is approved as specified. It is built in go-dst-kit (`ae1a124`,
+  merged into main; a doc note in `676fb7b`).
+- **The Join-after-Leave contract** is "Join errors" (`errLeft`).
+
+Every new check is shown to fail, either by a plant (`TestDSTChecksCatchBugs`)
+or by upstream code under the check made strict. In the second case a
+candidate fix switch passes it, and an `upstream-…` switch keeps upstream's
+behaviour with the check as strict as the fix makes it (`fixed()` in
+dsthooks.go). In the default build, each check that only a fix satisfies
+only counts. Scripted tests (`-tags dstbugs`) show each upstream behaviour
+directly, both ways.
+
+**Contracts proposed by us.** memberlist's docs state none of these:
+- **C16:** a nil Join means some contacted member accepted the joiner.
+- **C17:** the TCP fallback gets ProbeInterval from its own start. This
+  is #149's own proposal.
+- **C20:** Join after Leave returns an error. This is Prince's choice for
+  #217 and #140.
+
+Any upstream draft built on them must say so.
+
+**C16 against the docs.** Join's doc says it returns "the number of hosts
+successfully contacted and an error if none could be reached. If an error
+is returned, the node did not successfully join the cluster." That
+promises error ⇒ not joined, not the converse. A refused join still
+*contacted* its host, so upstream's nil doesn't contradict the doc's
+words. MergeDelegate's doc says it is "allowed to cancel the join", and
+it does cancel it on the refusing side only. So #132 is a contract gap
+named by a maintainer in the issue, not a doc violation. Upstream's
+failure of C16 is reported as that, not as a bug.
+
+| # | Item | Check | Shown to fail by | Where |
+|---|---|---|---|---|
+| A1 | **#132:** a Foreign class with 1–2 nodes of another datacenter (meta `dc2/`). Every member's MergeDelegate refuses a join whose peers include one; theirs accept anything, as in #132's asymmetric case. Members retry-join members only. | **C16:** a foreign node's Join of the members returns (0, error). **C5 split:** with the fix strict, the foreign nodes converge to a cluster of their own. | Upstream under the strict check (`upstream-merge-refusal` → C16). Plants `join-counts-failures` (Join counts a failed host) → C16, and `merge-ignores-refusal` (the refusing side merges anyway) → C5. Fix `fix-merge-refusal` asks the MergeDelegate before sending local state. | `TestDSTForeign` |
+| A2 | **#149:** in a quarter of the seeds, ProbeInterval = ProbeTimeout × 0.5–1. The envelope (C8) credits the fallback with what upstream gives it (PI − PT; nothing when PT ≥ PI), or a whole PI with the fix. The direct ping's wait is min(PT, PI), since the ack handler expires at PI. | **C17:** a TCP fallback starts with at least ProbeInterval left (`fallback` hook). | `upstream-fallback-deadline` → C17. `TestFallbackAfterLongProbeTimeout`: b's datagrams are dropped and its TCP works. Upstream at PT 200ms, PI 150ms, a suspects b in 5/5 seeds; at PI 1s, in none. With `fix-fallback-deadline`, none in either. With the plant `fallback-never` too, 5/5. | all classes |
+| A3 | **#311:** the MassRestart class (`Faults.MassRestart` and `Kill`). Push-pull is off in a quarter of its seeds, and retry-join lists only the first 1–3 nodes, as Consul's agents list the servers. Without that, a restarted node's join push-pulls with everyone and heals every stale death at once. A node alone rejoins the seeds, as dskit does. | **C18 (stale death):** where convergence is required (C5 at B, C19 at the end) and fails because a running process holds a running node dead or has forgotten it, the failure is a stale death. Equal incarnations make processes indistinguishable to C5, so C5 can pass in between. As first proposed (a separate bound S), C18 was weaker than C5: B fails first. | `merge-ignores-dead-self` (push-pull's news of our own death ignored) → C18 | `TestDSTMassRestart` |
+| A4 | **#312** | **C19:** (a) once every process has detected a lost machine (C6), a process that has held it not alive since never holds it alive again. (b) A cluster that converged strictly in recovery is still converged at the end. | `pushpull-revives-dead` (push-pull sends dead as alive) → C19a, Loss class. `late-silent-suspicion` (a harness plant: a silent suspicion 50ms before the end, too late to be corrected) → C19b. An earlier plant, a silent death 10s before the end, was corrected by push-pull: the node refutes, so it wasn't a fault. | all |
+| A5 | **#217, #140:** after Leave, half the time, Join(others). | **C20:** it returns an error. | `upstream-join-after-leave` → C20. Fix `fix-join-after-leave` returns `errLeft`. | all |
+| A6 | **S2, S3, scripted:** the `selfRace` hook runs between the incarnation draw and its use. | C13, C12 | `TestRefutationRacesUpdateAndLeave`. Upstream, UpdateNode times out with the meta unapplied and Leave leaves the node alive, in 5/5 seeds. `fix-retry-self-inc` (re-advertise above a racing refutation) fixes both in 5/5; under `upstream-retry-self-inc` the test fails. | scripted |
+| A7 | **S1** | **C21:** an event's Node and Members()'s say the node map's state. | `upstream-node-state` → C21. `TestNodeStateInEvents`: upstream says alive for a left and a dead node; `fix-node-state` says left and dead. | all |
+| A10 | **Big state** in a quarter of the seeds: meta near MetaMaxSize, and each user write padded to 20KB. simnet has no bandwidth, so this tests sizes and buffers, not transfer time. | **C5 gains:** one incarnation, one meta. | `meta-truncated` (another node's meta stored truncated) → C5. Truncating it in push-pull instead heals itself: the node refutes an alive about itself whose meta isn't its own. | all |
+| A12 | **The Moving class**, Kubernetes-like. Two spares; a node whose machine goes down comes back on a spare half the time (same name, new address), and its machine later hosts another node. DeadNodeReclaimTime is 0 or 1–10s (scaled), and a ConflictDelegate counts conflicts. C1 allows a reclaim: a Left name, or a Dead one with reclaim on, taken at a new address at any incarnation, as memberlist allows. C8 excuses a declaration about the accused's old address. | **C23:** (a) at convergence, one live address per name; (b) a process that held a moved node at its new address never holds it alive elsewhere while it runs there. | `reclaim-ignores-state` (an address change taken at an equal or higher incarnation while alive) → C23b | `TestDSTMoving` |
+| A14 | **Slow delegates** in a quarter of the seeds: LocalState and MergeRemoteState each sleep up to TCPTimeout/4. The docs ask only NotifyMsg and GetBroadcasts not to block. | **C24:** a push-pull is refused as "too many" only when maxPushPullRequests handlers run (`pushPull` hook). | `TestPushPullRefusedOnlyWhenFull`: 200 push-pulls 2ms apart against a 50ms MergeRemoteState. Upstream refuses none; with `pushpull-handler-leaks` (the counter never decremented), C24's condition fires. | all |
+| A16 | **S6, #306** | the race detector, on the real World | `DST_RACE=1 TestMembersRace` builds the package with `-race` twice. Upstream reports a data race; `fix-copy-nodes` (Members() and LocalNode() return copies) reports none. | real World |
+
+**Natural hits counted rather than failed:**
+- **S2 and S3:** with the fixes' changed timing, Everything seed 4 dropped
+  an UpdateNode raced by a refutation (of a stale alive from an earlier
+  process of the node, N2). C13 and C12 now count such a drop when the
+  local incarnation went above the one drawn (the `selfRace` hook), and
+  fail it with `fix-retry-self-inc` on. The plants `update-stale-inc` and
+  `leave-stale-inc` still fail them: their local incarnation doesn't
+  rise.
+- **N4 (new, the Moving class):** a SendReliable to a node at an address
+  it has left, now another node's, is delivered to that other node.
+  memberlist checks a ping's target name, but not a user message's.
+  Counted as `N4: …`. A candidate finding, not yet a dedicated test:
+  Kubernetes reuses pod IPs, so senders with a stale view hand messages
+  to the wrong node.
+
+- **N5 (new, A2's configs):** a TCP fallback dials with no timeout.
+  - **Mechanism.** The fallback's dial timeout is `Until(deadline)`, and
+    a zero timeout means none, as with net.Dialer. With ProbeTimeout at or
+    above the awareness-scaled ProbeInterval, the direct wait ends when
+    the ack handler expires, which is exactly the deadline. On virtual
+    time `Until` is then exactly 0, and the probe loop waits on a dial to a
+    silent host until TCP gives up.
+  - **Seen in:** Loss seeds 15 and 17, where one process detected no loss
+    at all.
+  - **Test:** `TestFallbackDialWithoutTimeout`. Upstream, a stays
+    unsuspecting of a powered-off b for over 10s in 5/5 seeds;
+    `fix-fallback-deadline` suspects it within 2s.
+  - **How likely for real.** A real clock almost never reads the deadline
+    exactly: `Until` comes out a little negative and the dial fails at
+    once. So this is a latent upstream edge (a ≤ 0 timeout should mean
+    expired) that virtual time makes likely.
+  - **In the sweeps:** counted (`N5: …`). C5 and C6 aren't required in a
+    seed where it happened.
+  - **For the library:** lesson P7. Virtual time makes deadline arithmetic
+    exact, so "zero means no timeout" APIs meet a zero their real
+    counterparts almost never see. go-dst-kit could warn about it, or
+    draw a nanosecond of jitter.
+
+**Harness lessons (H15–H17):**
+- **H15.** C5 counted a cluster as converged while a restarted machine
+  was still booting (no memberlist yet). It now waits for booting
+  processes.
+- **H16.** With join seeds, a node whose every peer left and came back
+  elsewhere stays alone. Serf has no rejoin, so this is not memberlist's
+  doing; the agent now rejoins the seeds when alone.
+- **H17.** C1 must allow memberlist's documented reclaims.
+
+**The plant suite after round 1:** 26 plants. Three needed changes.
+- `false-deaths` is now caught by C8 or C19. Its false deaths go on in
+  recovery, so C19's end check sees some seeds first.
+- `merge-ignores-dead-self` gets 100 seeds and is caught in 2 of 29: stale
+  deaths are rare in the quick tier, a weak plant.
+- C18 calls a node "forgotten" only if the holder reaped it. Before this,
+  `pushpull-skips-new`, a node never learned, was mislabelled a stale
+  death; C5 catches it again.
+
+**Not built:** baseline v2 and the rescore (section 17.4). They wait for
+the machine to be free.

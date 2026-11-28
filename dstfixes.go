@@ -17,6 +17,8 @@ package memberlist
 //     after it is released, in order, under a lock of their own, so a
 //     blocked delegate can't hold the node lock.
 
+import "errors"
+
 // notifyEvent delivers one event, with the node lock held.
 func (m *Memberlist) notifyEvent(t NodeEventType, n *Node) {
 	switch {
@@ -60,4 +62,18 @@ func deliverEvent(e EventDelegate, t NodeEventType, n *Node) {
 	case NodeUpdate:
 		e.NotifyUpdate(n)
 	}
+}
+
+// errLeft is Join's error after Leave, with the candidate fix for #217 and
+// #140 (fix-join-after-leave; DST.md 17, A5): Leave is final for the
+// instance, so a rejoin needs a new one (as Serf does).
+var errLeft = errors.New("memberlist: this node has left; create a new Memberlist to join again")
+
+// selfIncAbove reports whether the local node's incarnation is above inc
+// (S2's candidate fix, fix-retry-self-inc).
+func (m *Memberlist) selfIncAbove(inc uint32) bool {
+	m.nodeLock.RLock()
+	defer m.nodeLock.RUnlock()
+	s, ok := m.nodeMap[m.config.Name]
+	return ok && s.Incarnation > inc
 }

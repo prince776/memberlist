@@ -40,6 +40,7 @@ func (a lww) newer(b lww) bool {
 // delegate is one process's memberlist Delegate and PingDelegate.
 type delegate struct {
 	a     *agent
+	w     *dst.World
 	meta  []byte
 	q     *TransmitLimitedQueue
 	state map[string]lww
@@ -49,7 +50,7 @@ type delegate struct {
 func newDelegate(a *agent) *delegate {
 	d := &delegate{a: a, state: map[string]lww{}}
 	a.delegate = d
-	d.meta = []byte(fmt.Sprintf("%d:0", a.boot))
+	d.meta = a.meta(0)
 	d.q = &TransmitLimitedQueue{NumNodes: func() int {
 		if a.ml == nil {
 			return 1
@@ -80,13 +81,21 @@ func (d *delegate) GetBroadcasts(overhead, limit int) [][]byte {
 	return d.q.GetBroadcasts(overhead, limit)
 }
 
-// encodeWrite is "W key val clock origin".
-func encodeWrite(k string, v lww) string {
-	return fmt.Sprintf("W %s %s %d %s", k, v.val, v.clock, v.origin)
+// encodeWrite is "W key val clock origin", and 20KB of padding in a big
+// state seed.
+func encodeWrite(k string, v lww, big bool) string {
+	s := fmt.Sprintf("W %s %s %d %s", k, v.val, v.clock, v.origin)
+	if big {
+		s += " " + strings.Repeat("p", 20<<10)
+	}
+	return s
 }
 
 func decodeWrite(s string) (string, lww, bool) {
 	f := strings.Fields(s)
+	if len(f) == 6 && len(f[5]) == 20<<10 {
+		f = f[:5]
+	}
 	if len(f) != 5 || f[0] != "W" {
 		return "", lww{}, false
 	}
@@ -122,7 +131,16 @@ func (d *delegate) NotifyMsg(b []byte) {
 	}
 }
 
+// slow is a slow delegate's delay (knobs.slowDelegate).
+func (d *delegate) slow() {
+	if max := d.a.c.k.slowDelegate; max > 0 {
+		d.a.c.h.Sometimes("a slow delegate call")
+		d.w.Sleep(time.Duration(d.w.Rand().Float64() * float64(max)))
+	}
+}
+
 func (d *delegate) LocalState(join bool) []byte {
+	d.slow()
 	keys := make([]string, 0, len(d.state))
 	for k := range d.state {
 		keys = append(keys, k)
@@ -130,13 +148,14 @@ func (d *delegate) LocalState(join bool) []byte {
 	slices.Sort(keys)
 	var b strings.Builder
 	for _, k := range keys {
-		b.WriteString(encodeWrite(k, d.state[k]))
+		b.WriteString(encodeWrite(k, d.state[k], d.a.c.k.bigState))
 		b.WriteByte('\n')
 	}
 	return []byte(b.String())
 }
 
 func (d *delegate) MergeRemoteState(buf []byte, join bool) {
+	d.slow()
 	for _, line := range strings.Split(string(buf), "\n") {
 		if line == "" {
 			continue
@@ -197,7 +216,13 @@ func (c *cluster) delivered(a *agent, s string) {
 		c.h.Failf("C14: %s (boot %d) received a message no one sent: %q", a.nd.name, a.boot, s)
 		return
 	}
-	if m.to != a.nd.name {
+	if m.to != a.nd.name && slices.Contains(c.wasAt[m.to], a.nd.ip) {
+		// N4 (DST.md 17): the sender held the target at an address it had
+		// left, now another node's; memberlist checks a ping's target
+		// name, not a user message's, so the other node gets it. Counted.
+		c.h.Sometimes("N4: a message delivered to the node now at the target's old address")
+		return
+	} else if m.to != a.nd.name {
 		c.h.Failf("C14: %s received %q, sent to %s", a.nd.name, s, m.to)
 	}
 	m.got++
@@ -231,7 +256,7 @@ func (c *cluster) actions(w *dst.World, a *agent, d *delegate) {
 			v := lww{val: fmt.Sprintf("%s.%d.%d", a.nd.name, a.boot, seq), clock: d.clock, origin: a.nd.name}
 			c.writes[v.val] = write{key, v.clock, v.origin}
 			d.state[key] = v
-			d.q.QueueBroadcast(&userBroadcast{key: key, msg: []byte(encodeWrite(key, v))})
+			d.q.QueueBroadcast(&userBroadcast{key: key, msg: []byte(encodeWrite(key, v, c.k.bigState))})
 		case r < 80 && c.fMessages:
 			c.send(w, a, seq)
 		case r < 85 && c.fLeave:
@@ -245,7 +270,7 @@ func (c *cluster) updateNode(w *dst.World, a *agent, d *delegate, seq int, timeo
 	if w.Rand().IntN(8) == 0 {
 		timeout = 0 // no timeout: blocks until the broadcast is done
 	}
-	meta := []byte(fmt.Sprintf("%d:%d", a.boot, seq))
+	meta := a.meta(seq)
 	d.meta = meta
 	start := w.Now()
 	c.pendingUpdates[a] = start
@@ -253,8 +278,14 @@ func (c *cluster) updateNode(w *dst.World, a *agent, d *delegate, seq int, timeo
 	delete(c.pendingUpdates, a)
 	a.ml.nodeLock.RLock()
 	got := slices.Clone(a.ml.nodeMap[a.nd.name].Meta)
+	selfInc := a.ml.nodeMap[a.nd.name].Incarnation
 	a.ml.nodeLock.RUnlock()
-	if string(got) != string(meta) && !a.ml.hasLeft() {
+	if string(got) != string(meta) && !a.ml.hasLeft() && selfInc > a.drawn && !bug("fix-retry-self-inc") {
+		// S2 (DST.md 7): a refutation took a higher incarnation between
+		// UpdateNode's taking its own and applying it, and aliveNode
+		// dropped the update. Counted; a failure with the candidate fix.
+		c.h.Sometimes("S2: an UpdateNode dropped, raced by a refutation")
+	} else if string(got) != string(meta) && !a.ml.hasLeft() {
 		c.h.Failf("C13: %s (boot %d): UpdateNode returned %v, and the local node's meta is %q, not %q", a.nd.name, a.boot, err, got, meta)
 	}
 	if err == nil {
@@ -263,7 +294,13 @@ func (c *cluster) updateNode(w *dst.World, a *agent, d *delegate, seq int, timeo
 }
 
 func (c *cluster) send(w *dst.World, a *agent, seq int) {
-	members := slices.DeleteFunc(a.ml.Members(), func(n *Node) bool { return n.Name == a.nd.name })
+	all := a.ml.Members()
+	a.ml.nodeLock.RLock()
+	for _, n := range all {
+		c.checkNodeState(a, "Members()", n)
+	}
+	a.ml.nodeLock.RUnlock()
+	members := slices.DeleteFunc(all, func(n *Node) bool { return n.Name == a.nd.name })
 	if len(members) == 0 {
 		return
 	}
@@ -279,6 +316,24 @@ func (c *cluster) send(w *dst.World, a *agent, seq int) {
 		err = a.ml.SendBestEffort(&to, []byte(msg))
 	}
 	m.ok = err == nil
+}
+
+// joinAfterLeave is C20 (contract proposed by us, Prince's choice for
+// #217 and #140; DST.md 17, A5): Leave is final for the instance, so a
+// Join after it returns an error (a rejoin needs a new Memberlist, as
+// Serf makes). memberlist's docs say nothing of it. Upstream's Join
+// returns nil with the node still left everywhere: counted in the default
+// build, a failure with the candidate fix on.
+func (c *cluster) joinAfterLeave(a *agent) {
+	n, err := a.ml.Join(c.addrs(a.nd))
+	if err != nil && n == 0 {
+		c.h.Sometimes("C20: Join after Leave returned an error")
+		return
+	}
+	c.h.Sometimes("#217: Join after Leave returned nil")
+	if bug("fix-join-after-leave") {
+		c.h.Failf("C20: %s (boot %d): Join after Leave returned %d, %v", a.nd.name, a.boot, n, err)
+	}
 }
 
 // leaveAndComeBack leaves gracefully, shuts down, and later starts a new
@@ -309,11 +364,17 @@ func (c *cluster) leaveAndComeBack(w *dst.World, a *agent, timeout time.Duration
 	a.ml.nodeLock.RLock()
 	self := *a.ml.nodeMap[nd.name]
 	a.ml.nodeLock.RUnlock()
-	if self.State != StateLeft {
+	if self.State != StateLeft && self.Incarnation > a.drawn && a.drawn == inc && !bug("fix-retry-self-inc") {
+		// S3 (DST.md 7): likewise, a refutation dropped the leave.
+		c.h.Sometimes("S3: a Leave dropped, raced by a refutation")
+	} else if self.State != StateLeft {
 		c.h.Failf("C12: %s (boot %d): Leave returned %v, and the node holds itself %s at incarnation %d, not left (it was at %d)", nd.name, a.boot, err, self.State.metricsString(), self.Incarnation, inc)
 	}
 	if err == nil {
 		c.h.Sometimes("Leave succeeded")
+	}
+	if w.Rand().IntN(2) == 0 {
+		c.joinAfterLeave(a)
 	}
 	nd.shut = true
 	a.ml.Shutdown()

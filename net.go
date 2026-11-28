@@ -319,13 +319,13 @@ func (m *Memberlist) handleConn(conn net.Conn) {
 	switch msgType {
 	case userMsg:
 		if dstbugs.Bug("reliable-acks-undelivered") && dstbugs.Fix("fix-reliable-ack") {
-			_, _ = conn.Write([]byte{1}) // acked, but never read or delivered
+			_, _ = conn.Write([]byte{reliableAck}) // acked, but never read or delivered
 			return
 		}
 		if err := m.readUserMsg(bufConn, dec); err != nil {
 			m.logger.Printf("[ERR] memberlist: Failed to receive user message: %s %s", err, LogConn(conn))
 		} else if dstbugs.Fix("fix-reliable-ack") {
-			_, _ = conn.Write([]byte{1})
+			_, _ = conn.Write([]byte{reliableAck})
 		}
 	case pushPullMsg:
 		// Increment counter of pending push/pulls
@@ -1052,11 +1052,20 @@ func (m *Memberlist) sendUserMsg(a Address, sendBuf []byte) error {
 		return err
 	}
 	_ = conn.SetDeadline(m.world().Now().Add(m.config.TCPTimeout))
-	if _, err := io.ReadFull(conn, make([]byte, 1)); err != nil {
+	ack := make([]byte, 1)
+	if _, err := io.ReadFull(conn, ack); err != nil {
 		return fmt.Errorf("user message not acknowledged: %w", err)
+	}
+	if ack[0] != reliableAck {
+		return fmt.Errorf("user message not acknowledged: the receiver answered with a message of type %d", ack[0])
 	}
 	return nil
 }
+
+// reliableAck is S7's candidate fix's acknowledgement: a byte no message
+// type (0 to 13, and 244 for a label) shares, so a receiver's error
+// response is never taken for it.
+const reliableAck = 0xac
 
 // sendAndReceiveState is used to initiate a push/pull over a stream with a
 // remote host.

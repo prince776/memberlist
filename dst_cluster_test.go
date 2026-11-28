@@ -183,7 +183,10 @@ func drawKnobs(h *dsttest.Harness, spec clusterSpec, n int) knobs {
 	k.rtt99 = 2 * (sw.MinLatency + time.Duration(4.6*float64(sw.MeanLatency)))
 	// Serf's ReconnectInterval is 30s; drawn around it, scaled like the rest.
 	k.reconnect = time.Duration(float64(time.Duration(15+r.IntN(31))*time.Second) * k.scale)
-	if rp := h.World().Rand().Stream("memberlist probe ratio"); rp.IntN(4) == 0 {
+	if rp := h.World().Rand().Stream("memberlist probe ratio"); rp.IntN(4) == 0 && !spec.large {
+		// Not with 16 to 32 nodes: probing every ProbeTimeout or faster
+		// there costs 10M steps a seed (hunt seed 20); small clusters
+		// cover #149's configs.
 		k.probeRatio = 0.5 + 0.5*rp.Float64()
 	}
 	if spec.mass && h.World().Rand().Stream("memberlist push-pull off").IntN(4) == 0 {
@@ -342,6 +345,7 @@ type cluster struct {
 	keyStage     int               // the key rollout's stage (dst_keys_test.go)
 	keysDone     bool              // every running process at its last stage
 	pushPullPeak int               // the most push-pull handlers one process has run at once (R4)
+	ghostPushes  int               // N7: pushes by shut-down instances
 
 	fUpdate, fWrites, fMessages, fLeave bool // workload features
 }
@@ -598,6 +602,17 @@ func (c *cluster) run(w *dst.World, nd *node) {
 			c.onFallback(a, m, target, deadline)
 		},
 		fallbackWanted: func(m *Memberlist, target string) { a.wanted[target]++ },
+		pushedAfterShutdown: func(m *Memberlist) {
+			// N7 (DST.md 20): a Join that Leave and Shutdown overtook goes
+			// on through its addresses, pushing the shut-down instance's
+			// state, stale by then (hunt seed 51: a lost node revived).
+			// Counted upstream; C27 with the candidate fix.
+			c.ghostPushes++
+			c.h.Sometimes("N7: a shut-down instance pushed its state")
+			if dstbugs.Fix("fix-join-in-flight") {
+				c.failf(C27, "%s (boot %d) started a push-pull after Shutdown", nd.name, a.boot)
+			}
+		},
 		fallbackDone: func(m *Memberlist, target string) {
 			// C25 (round 2, R3): a probe that failed directly and
 			// indirectly, having decided on a TCP fallback, tried it before

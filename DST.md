@@ -932,6 +932,51 @@ meta, so the check at `UpdateNode` is the narrower one. A third option
 is to keep the update and send it by push-pull only, which changes what
 "broadcast" means and needs maintainers' input.
 
+### N7: a Join in flight keeps pushing state after Leave and Shutdown
+
+*Found by round 2's hunt (§20, seed 51). The contract below is proposed
+by us.*
+
+**Summary.** `Join` tries its addresses in turn, each a push-pull with a
+TCPTimeout dial. It checks nothing between them. If `Leave` and
+`Shutdown` run while it waits on a slow address, as an agent's
+retry-join racing its own shutdown does, the Join goes on through the
+rest. Each successful exchange pushes the shut-down instance's node
+table, which is stale by then.
+- **In the hunt:** the stale table still held a node lost for good as
+  alive. The receiver had already held it dead, and took it alive again,
+  1.6s after every running process had detected the loss.
+- **More generally:** a node that has shut down shouldn't speak. Its
+  pushed state can revive the dead, re-advertise itself as alive after
+  its leave, or reintroduce old metadata.
+
+**Contract.** None stated. `Shutdown`'s doc says it "will stop any
+background maintenance of network activity". A Join the user started is
+not background, but its later exchanges come after the user asked the
+instance to stop. Ours to propose: once `Shutdown` has happened, no
+exchange starts on the instance's behalf. An in-flight `Join` stops
+before its next address and returns an error. After `Leave` alone it is
+C20's contract and `fix-join-after-leave`'s.
+
+**Reproduction.** `TestJoinInFlightAfterShutdown`
+(`prince776/memberlist@dst`, `dst_n7_test.go`):
+- b joins [a machine cut off from it, a], and shuts down 10ms in, while
+  the first dial waits.
+- Upstream, a learns b alive from b's push after the Shutdown, in 5 of 5
+  seeds.
+- With no Shutdown, a learns b in 5 of 5 (the test's check against
+  vacuity).
+
+**Proposed fix (ours).** `fix-join-in-flight`, and with it the
+reproduction is 0 of 5. It has two parts:
+- in `Join`'s loop, before each address: if the instance has shut down,
+  return what was contacted so far, with an error;
+- in `pushPullNode` itself, the same check, which also stops a periodic
+  push-pull whose tick came just before Shutdown. The plant table showed
+  that this case happens too.
+
+An exchange already under way when Shutdown comes is left to finish.
+
 ### N3: GossipToTheDeadTime's "chance to refute" needs a queued dead message
 
 **Summary.** The doc says "GossipToTheDeadTime is the interval after which
@@ -1806,6 +1851,55 @@ to go-dst-kit main (ea370c9): its `dstbugs` package, named checks, and
     everyone held the node dead and never learned it at all;
   - `false-deaths`: also the C18 end check;
   - `merge-bumps-inc`: also C5.
+
+### The paused hunt's six failures, classified
+
+All six were replayed (`TestDSTCombinedSweep -dst.seed=N`, which now uses
+the hunt's large share).
+- **Seeds 72 and 77 (C19), harness:**
+  - C19's premise skipped processes started after the loss, though C19
+    says "every running process". A restarted process can take the lost
+    node alive from a snapshot sent before the detection, and pass it on.
+  - The premise (`allDetected`) now covers every running process. Both
+    seeds pass, with the grace window unchanged.
+- **Seed 51 (C19): N7, a memberlist candidate** (draft in §11):
+  - **The trace:** at the revival, no running process held node15 alive.
+    The traced push came from node9's process 2. It had left and shut
+    down 1.5s earlier, with a retry-join still in flight. Join checks
+    nothing between addresses, so it kept dialing them and pushed the
+    shut-down instance's stale table.
+  - **Classified as neither** a gap in the grace window nor #312.
+  - **Built:**
+    - `fix-join-in-flight`;
+    - a hook (`pushedAfterShutdown`);
+    - **C27:** a shut-down instance sends no state. Strict with the fix;
+      counted upstream, where C19 is then not required for that seed;
+    - the scripted `TestJoinInFlightAfterShutdown`;
+    - the fix-off cell and the plant row `upstream-join-in-flight`.
+  - **Seed 51 now:**
+    - passes with the fix;
+    - fails C27 under `upstream-join-in-flight` (at 0.39s);
+    - is counted with the fix off.
+- **Seeds 62 and 85 (stuck), harness:** in A8's enable mode, a process
+  that was down or paused when its rolling-restart turn came never
+  reached the last stage. The key driver waited on it past the run. It
+  now restarts stragglers during the fault phase, and otherwise stops
+  when the faults end, counted ("key rollout unfinished when the faults
+  ended").
+- **Seed 85, next: a bug in S7's candidate fix.** The sender took any
+  first byte back as the ack. During the live encryption rollout, a
+  receiver refused a plaintext stream with an error response, and the
+  sender read that as delivered. C14 (strict under the fix, R2) caught
+  it. The ack is now `0xac`, a byte no message type shares, and the
+  sender checks it.
+- **Seed 20 (step limit), cost:** 25 nodes with ProbeInterval below
+  ProbeTimeout ran at about 180k steps per simulated second. Large
+  clusters no longer draw #149's probe-ratio configs, which small
+  clusters cover, and the combined sweep's MaxSteps is 20M.
+
+**The large share:** a twentieth of the hunt (about 15 of 300 seeds),
+with `TestDSTLarge` as their main home. The plant cells keep small
+clusters.
 
 ### Where it paused (2026-11-28)
 

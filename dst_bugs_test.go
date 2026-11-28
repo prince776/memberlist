@@ -54,7 +54,7 @@ func TestDSTChecksCatchBugs(t *testing.T) {
 		{"suspect-self", n(C2), everything, quick, 0},
 		{"refute-no-bump", n(C3), everything, quick, 0},
 		// C18 is C5's diagnosis when the missing node is held dead.
-		{"pushpull-skips-new", n(C5, C18), everything, quick, 0},
+		{"pushpull-skips-new", append(n(C5, C18), finalC19), everything, quick, 0},
 		{"dead-as-left", n(C4), everything, quick, 0},
 		{"confirm-stops-timer", n(C6), dsttest.Faults{Loss: true}, quick, 0},
 		{"pushpull-revives-dead", n(C19), dsttest.Faults{Loss: true}, quick, 0},
@@ -65,7 +65,8 @@ func TestDSTChecksCatchBugs(t *testing.T) {
 		// doesn't know): C5 without C18's diagnosis.
 		{"merge-ignores-dead-self", append(n(C18, C5), finalC18), massFaults, mass, 100},
 		{"meta-truncated", n(C5), dsttest.Faults{Crash: true, Kill: true}, quick, 0},
-		{"reclaim-ignores-state", n(C23), movingFaults, moving, 0},
+		// A reclaim over a higher incarnation can also move an entry back.
+		{"reclaim-ignores-state", n(C23, C1), movingFaults, moving, 0},
 		{"suspicion-early", n(C7), everything, quick, 0},
 		// Its false deaths go on in recovery too, so the end checks (C19,
 		// or C18 when a running node is held dead) catch some seeds.
@@ -87,6 +88,7 @@ func TestDSTChecksCatchBugs(t *testing.T) {
 		{"upstream-merge-refusal", n(C16), everything, foreign, 0},
 		{"upstream-fallback-deadline", n(C17), everything, quick, 0},
 		{"upstream-join-after-leave", n(C20), everything, quick, 0},
+		{"upstream-join-in-flight", n(C27), everything, quick, 0},
 	}
 	// Without fix-reliable-ack (reliable-drops-tail is a plant for
 	// upstream's path) and fix-retry-self-inc (it re-advertises above a
@@ -124,6 +126,9 @@ func TestDSTChecksCatchBugs(t *testing.T) {
 			t.Setenv("DSTFIX", strings.Join(g.fixes, ","))
 			if v := os.Getenv("DST_PLANTS"); v != "" { // a subset, comma-separated
 				g.rows = slices.DeleteFunc(g.rows, func(r row) bool { return !slices.Contains(strings.Split(v, ","), r.bug) })
+			}
+			if len(g.rows) == 0 {
+				t.Skip("no plant of this group in DST_PLANTS")
 			}
 			dsttest.Plants(t, base, setup(base, quick), plants(g.rows))
 		})

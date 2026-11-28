@@ -42,6 +42,7 @@ const (
 	C24
 	C25
 	C26
+	C27
 	nCheck
 )
 
@@ -71,6 +72,7 @@ var checkName = [nCheck]string{
 	C24: "C24 push-pull refused only when full",
 	C25: "C25 a failed probe tried its TCP fallback",
 	C26: "C26 an AliveDelegate's refusals keep nodes out",
+	C27: "C27 a shut-down instance starts no exchange",
 }
 
 // The Final checks, at the end of the recovery phase.

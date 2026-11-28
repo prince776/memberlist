@@ -7,6 +7,7 @@ package memberlist
 import (
 	"bytes"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -239,6 +240,13 @@ func (c *cluster) checkRevival(k procKey, who string, s *nodeState, ok bool) {
 	if !lost {
 		return
 	}
+	if os.Getenv("DST_TRACE_C19") != "" {
+		st := "forgotten"
+		if ok {
+			st = fmt.Sprintf("%s at %d", s.State.metricsString(), s.Incarnation)
+		}
+		c.h.Logf("memberlist: C19 trace: %s now holds lost %s %s (notAlive %v)", who, k.subject, st, c.notAlive[k])
+	}
 	if _, gone := c.gone[k.subject]; !gone {
 		if !c.allDetected(k.subject, at) {
 			// #312's mechanism, before C19 applies: a process that held
@@ -265,6 +273,9 @@ func (c *cluster) checkRevival(k procKey, who string, s *nodeState, ok bool) {
 		c.notAlive[k] = true
 		return
 	}
+	if !c.notAlive[k] && os.Getenv("DST_TRACE_C19") != "" {
+		c.h.Logf("memberlist: C19 trace: %s holds %s %s at incarnation %d, %v after the detection, never having held it dead", who, k.subject, s.State.metricsString(), s.Incarnation, c.h.World().Now().Sub(c.gone[k.subject]))
+	}
 	if c.notAlive[k] {
 		// State sent before the detection may still arrive after it, and
 		// is in flight, not a revival (baseline v2's hunt seed 51: a
@@ -286,11 +297,25 @@ func (c *cluster) checkRevival(k procKey, who string, s *nodeState, ok bool) {
 			grace += pausedFor(o.m.Pauses(), gone.Add(-conf.TCPTimeout), now)
 		}
 		if now.Sub(gone) <= grace && !dstbugs.Bug("harness-no-c19-grace") {
+			c.h.Logf("memberlist: C19 grace: %s holds %s %s again %v after every process detected its loss (grace %v)", who, k.subject, s.State.metricsString(), now.Sub(gone), grace)
 			c.h.Sometimes("C19 not required: state sent before the detection arrived after it")
 			delete(c.notAlive, k)
 			return
 		}
-		c.failf(C19, "%s holds %s, lost for good and detected by every process, %s again at incarnation %d", who, k.subject, s.State.metricsString(), s.Incarnation)
+		if c.ghostPushes > 0 && !dstbugs.Fix("fix-join-in-flight") {
+			// N7: a shut-down instance's Join pushed its stale state, which
+			// no running process holds; upstream's, counted.
+			c.h.Sometimes("C19 not required: a shut-down instance's Join pushed stale state (N7)")
+			delete(c.notAlive, k)
+			return
+		}
+		var holders []string // who else holds it alive now (the revival's source)
+		for _, n := range c.running() {
+			if st, ok := n.ml.nodeMap[k.subject]; ok && !st.DeadOrLeft() && n.name != k.observer {
+				holders = append(holders, fmt.Sprintf("%s (boot %d) %s at %d since %v", n.name, n.boot, st.State.metricsString(), st.Incarnation, st.StateChange.Sub(c.start)))
+			}
+		}
+		c.failf(C19, "%s holds %s, lost for good and detected by every process, %s again at incarnation %d (also held so by %v)", who, k.subject, s.State.metricsString(), s.Incarnation, holders)
 	}
 }
 

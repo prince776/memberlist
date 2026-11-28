@@ -55,6 +55,7 @@ var combinedFaults = func() dsttest.Faults {
 func combinedOpts() dsttest.Options {
 	o := quickOpts(combinedFaults)
 	o.Seeds = 50
+	o.MaxSteps = 20_000_000 // a 32-node seed takes a few million (hunt seed 20 hit 10M)
 	return o
 }
 
@@ -62,6 +63,7 @@ func combinedOpts() dsttest.Options {
 var combinedFixes = []string{
 	"fix-random-seq", "fix-reliable-ack", "fix-s10-lock", "fix-node-state", "fix-merge-refusal",
 	"fix-fallback-deadline", "fix-join-after-leave", "fix-retry-self-inc", "fix-copy-nodes", "fix-user-msg-target", "fix-meta-fits-packet",
+	"fix-join-in-flight",
 }
 
 // combinedPlanted are the plants (manual.py; late-silent-suspicion is the
@@ -80,7 +82,7 @@ var combinedPlanted = []string{
 // check as strict as with the fix).
 var combinedReal = []string{
 	"fix-random-seq", "fix-node-state", "fix-merge-refusal", "fix-fallback-deadline",
-	"fix-join-after-leave", "fix-retry-self-inc", "fix-user-msg-target", "fix-meta-fits-packet",
+	"fix-join-after-leave", "fix-retry-self-inc", "fix-user-msg-target", "fix-meta-fits-packet", "fix-join-in-flight",
 }
 
 // combinedSwitches is a cell's DSTBUG: "none" is every fix; a plant is
@@ -169,11 +171,13 @@ func combinedSetup(o dsttest.Options) func(h *dsttest.Harness) {
 }
 
 // combinedLarge, when not 0, makes one seed in that many a large cluster
-// (16 to 32 nodes): the hunt's share (R1, A9). A large seed costs about
-// 20s of CPU, fifteen small ones; the plant cells keep small clusters.
+// (16 to 32 nodes): the hunt's share (R1, A9), a twentieth, so the hunt
+// stays under 15 minutes (a large seed costs about 20s of CPU, fifteen
+// small ones). TestDSTLarge is where large clusters get their seeds; the
+// plant cells keep small clusters.
 var combinedLarge = 0
 
-const combinedHuntLarge = 10
+const combinedHuntLarge = 20
 
 var combinedCheck = regexp.MustCompile(`(?:check|invariant) "([^"]+)"`)
 var combinedC = regexp.MustCompile(`\b(C\d+|N\d+|S\d+)[:\s]`)

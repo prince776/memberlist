@@ -1044,3 +1044,66 @@ edit('keyring.go',
 	for i, installedKey := range k.keys {'''),
 )
 edit('keyring.go', ('\t"github.com/prince776/go-dst-kit/dst"\n', '\t"github.com/prince776/go-dst-kit/dst"\n\t"github.com/prince776/go-dst-kit/dstbugs"\n'))
+
+# ---- round 2, N7: a Join in flight at Leave or Shutdown keeps pushing state (fix-join-in-flight) ----
+edit('memberlist.go',
+    ('''		for _, addr := range addrs {
+			hp := joinHostPort(addr.ip.String(), addr.port)
+			a := Address{Addr: hp, Name: addr.nodeName}
+			if err := m.pushPullNode(a, true); err != nil {''', '''		for _, addr := range addrs {
+			if fixed("fix-join-in-flight") && m.hasShutdown() {
+				// N7's candidate fix: a Join that Shutdown overtook stops,
+				// rather than push the instance's state on. (After Leave
+				// alone, it is C20's, fix-join-after-leave.)
+				return numSuccess, multierror.Append(errs, errShutdown)
+			}
+			hp := joinHostPort(addr.ip.String(), addr.port)
+			a := Address{Addr: hp, Name: addr.nodeName}
+			if err := m.pushPullNode(a, true); err != nil {'''),
+)
+edit('state.go',
+    ('''func (m *Memberlist) pushPullNode(a Address, join bool) error {
+	defer metrics.MeasureSinceWithLabels([]string{"memberlist", "pushPullNode"}, m.world().Now(), m.metricLabels)
+''', '''func (m *Memberlist) pushPullNode(a Address, join bool) error {
+	defer metrics.MeasureSinceWithLabels([]string{"memberlist", "pushPullNode"}, m.world().Now(), m.metricLabels)
+	if m.hasShutdown() {
+		// An exchange starting after Shutdown: a Join's next address, or
+		// a periodic push-pull whose tick came just before (N7).
+		m.dstPushedAfterShutdown()
+		if fixed("fix-join-in-flight") {
+			return errShutdown
+		}
+	}
+'''),
+)
+
+# ---- round 2: S7's candidate fix acks with a byte no stream response starts with ----
+# (hunt seed 85: with encryption being enabled live, a receiver refused a
+# plaintext stream with an error response, whose first byte the sender
+# took for the ack.)
+edit('net.go',
+    ('''			_, _ = conn.Write([]byte{1}) // acked, but never read or delivered''', '''			_, _ = conn.Write([]byte{reliableAck}) // acked, but never read or delivered'''),
+    ('''		} else if dstbugs.Fix("fix-reliable-ack") {
+			_, _ = conn.Write([]byte{1})
+		}''', '''		} else if dstbugs.Fix("fix-reliable-ack") {
+			_, _ = conn.Write([]byte{reliableAck})
+		}'''),
+    ('''	if _, err := io.ReadFull(conn, make([]byte, 1)); err != nil {
+		return fmt.Errorf("user message not acknowledged: %w", err)
+	}
+	return nil
+}''', '''	ack := make([]byte, 1)
+	if _, err := io.ReadFull(conn, ack); err != nil {
+		return fmt.Errorf("user message not acknowledged: %w", err)
+	}
+	if ack[0] != reliableAck {
+		return fmt.Errorf("user message not acknowledged: the receiver answered with a message of type %d", ack[0])
+	}
+	return nil
+}
+
+// reliableAck is S7's candidate fix's acknowledgement: a byte no message
+// type (0 to 13, and 244 for a label) shares, so a receiver's error
+// response is never taken for it.
+const reliableAck = 0xac'''),
+)

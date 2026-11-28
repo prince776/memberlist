@@ -72,6 +72,8 @@ func deliverEvent(e EventDelegate, t NodeEventType, n *Node) {
 // errLeft is Join's error after Leave, with the candidate fix for #217 and
 // #140 (fix-join-after-leave; DST.md 17, A5): Leave is final for the
 // instance, so a rejoin needs a new one (as Serf does).
+var errShutdown = errors.New("memberlist: this node has shut down")
+
 var errLeft = errors.New("memberlist: this node has left; create a new Memberlist to join again")
 
 // selfIncAbove reports whether the local node's incarnation is above inc

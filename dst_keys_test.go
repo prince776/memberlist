@@ -79,6 +79,22 @@ func (c *cluster) startKeys(h *dsttest.Harness) {
 		}
 		h.Sometimes("key rollout: " + c.k.keys + " done")
 		for !c.keysApplied() {
+			if h.Phase() != dsttest.Faulty {
+				// A process the rollout missed (down or paused when its turn
+				// came, and not restarted since) is still at an earlier
+				// stage when the faults end: no intruder (hunt seeds 62, 85,
+				// whose driver waited past the run).
+				h.Sometimes("key rollout unfinished when the faults ended")
+				return
+			}
+			if c.k.keys == "enable" {
+				for _, nd := range c.nodes { // stragglers: restart them into the last stage
+					if !nd.m.Dead() && !nd.shut && !nd.m.Paused() && nd.agent != nil && nd.agent.keyStage < 3 {
+						nd.m.Kill()
+						nd.m.Restart()
+					}
+				}
+			}
 			w.Sleep(50 * time.Millisecond)
 		}
 		c.keysDone = true

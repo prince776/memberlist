@@ -755,6 +755,14 @@ func (m *Memberlist) pushPull() {
 // pushPullNode does a complete state exchange with a specific node.
 func (m *Memberlist) pushPullNode(a Address, join bool) error {
 	defer metrics.MeasureSinceWithLabels([]string{"memberlist", "pushPullNode"}, m.world().Now(), m.metricLabels)
+	if m.hasShutdown() {
+		// An exchange starting after Shutdown: a Join's next address, or
+		// a periodic push-pull whose tick came just before (N7).
+		m.dstPushedAfterShutdown()
+		if fixed("fix-join-in-flight") {
+			return errShutdown
+		}
+	}
 
 	// Attempt to send and receive with the node
 	remote, userState, err := m.sendAndReceiveState(a, join)

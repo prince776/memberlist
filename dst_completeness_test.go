@@ -90,6 +90,13 @@ func (c *cluster) checkCompleteness(h *dsttest.Harness, strict bool) {
 					c.failf(C6, "%v, %v after it was lost (bound %v)", err, w.Since(l.at), d)
 					return
 				}
+				if !w.Now().Before(c.start.Add(c.runFor - 50*time.Millisecond)) {
+					// The run ends inside D: undecided, counted (as C5's and
+					// C11's; round 2, hunt seeds 62 and 85).
+					h.Logf("memberlist: C6 undecided: its bound %v outlasts the run: %v", d, err)
+					h.Sometimes("C6 undecided: D outlasts the run")
+					return
+				}
 				w.Sleep(step)
 			}
 		}
@@ -142,14 +149,14 @@ func (c *cluster) unboundedFallback() bool {
 	return false
 }
 
-// allDetected reports whether every running process that started before
-// name was lost holds it dead, left or not at all: C6's detection, with no
-// process excused (C19's premise).
+// allDetected reports whether every running process holds name dead,
+// left or not at all: C6's detection, with no process excused (C19's
+// premise). Processes started after the loss count too (round 2, hunt
+// seed 51): a restarted process can take the lost node alive from a
+// snapshot sent before the detection and carry it on, and C19 says every
+// running process.
 func (c *cluster) allDetected(name string, at time.Time) bool {
 	for _, n := range c.running() {
-		if !n.started.Before(at) {
-			continue
-		}
 		if s, ok := n.ml.nodeMap[name]; ok && !s.DeadOrLeft() {
 			return false
 		}

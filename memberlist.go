@@ -306,6 +306,12 @@ func (m *Memberlist) Join(existing []string) (int, error) {
 		}
 
 		for _, addr := range addrs {
+			if fixed("fix-join-in-flight") && m.hasShutdown() {
+				// N7's candidate fix: a Join that Shutdown overtook stops,
+				// rather than push the instance's state on. (After Leave
+				// alone, it is C20's, fix-join-after-leave.)
+				return numSuccess, multierror.Append(errs, errShutdown)
+			}
 			hp := joinHostPort(addr.ip.String(), addr.port)
 			a := Address{Addr: hp, Name: addr.nodeName}
 			if err := m.pushPullNode(a, true); err != nil {

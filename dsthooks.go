@@ -42,6 +42,10 @@ type dstHooks struct {
 	// count it a failure, the fallback's goroutine done.
 	fallbackWanted func(m *Memberlist, target string)
 	fallbackDone   func(m *Memberlist, target string)
+	// pushedAfterShutdown runs when an instance that has shut down starts
+	// a push-pull (N7: a Join still in flight, or a periodic push-pull
+	// whose tick came just before). One already under way is not counted.
+	pushedAfterShutdown func(m *Memberlist)
 }
 
 func (m *Memberlist) dstChanged(name string) {
@@ -95,6 +99,12 @@ func (m *Memberlist) dstPushPull(delta int, refused bool) {
 func (m *Memberlist) dstFallbackWanted(target string) {
 	if h := m.config.dstHooks; h != nil && h.fallbackWanted != nil {
 		h.fallbackWanted(m, target)
+	}
+}
+
+func (m *Memberlist) dstPushedAfterShutdown() {
+	if h := m.config.dstHooks; h != nil && h.pushedAfterShutdown != nil {
+		h.pushedAfterShutdown(m)
 	}
 }
 

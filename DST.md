@@ -39,6 +39,7 @@ and PRs are not read until after the baseline.
 10. [Open decisions](#10-open-decisions)
 11. [Upstream drafts (not posted)](#11-upstream-drafts-not-posted)
 12. [The baseline](#12-the-baseline)
+13. [The blind benchmark](#13-the-blind-benchmark)
 
 ## 1. The contract, from its users' side
 
@@ -706,6 +707,51 @@ across restarts about 2^-32 per stale ack. A stronger fix would bind the
 ack to the probed node (echo the target's name in `ackResp`), but that is
 a wire change.
 
+### S10: events delivered after Shutdown can wedge the node lock
+
+**Summary.** After `Shutdown` returns, memberlist goroutines still running
+keep calling the EventDelegate: suspicion timers, and packet and stream
+handlers already in flight (a push-pull merge, say). Events are delivered
+while the node lock is held. With `ChannelEventDelegate`, which "will block
+until an event can be sent", an application that stops reading its channel
+at Shutdown leaves a goroutine blocked holding the node lock for good. The
+instance leaks, and a later `Members`, `NumMembers` or `LocalNode` on it
+hangs. Neither Shutdown's doc ("stop any background maintenance of network
+activity") nor ChannelEventDelegate's tells users to keep reading after
+Shutdown, so stopping there is natural.
+
+**How often.** In randomized simulation, 52% of graceful Shutdowns under
+the combined fault class were followed by at least one event, about 5
+each.
+
+**Reproduction.** `TestEventAfterShutdownWedgesNodeLock` in
+`prince776/memberlist@dst`, `dst_s10_test.go`, with go-dst-kit's simulated
+network, so it's deterministic per seed. With the reader stopped at
+Shutdown, a later `NumMembers` wedges on 10 of 10 seeds.
+
+**Proposed fix.** Deliver events after releasing the node lock:
+1. Queue them under the lock and deliver them after the unlock, in order,
+   under a separate event lock.
+2. Document on `ChannelEventDelegate` that the channel must be drained
+   until the Memberlist is no longer used, Shutdown included.
+
+The fix holds, 10 of 10 seeds, including with the race forced where a
+delivery is past every check when Shutdown begins. Callbacks then also run
+outside the node lock, so a delegate may call `Members()`, which
+deadlocks today.
+
+**Alternatives considered.**
+- *Skip events once Shutdown has begun* (an atomic check at the delivery
+  site). It is check-then-act, and the forced race still wedges it on 10
+  of 10 seeds.
+- *Shutdown sets a closing flag under the node lock, checked at each
+  delivery.* It also holds, and leaves nothing blocked. But Shutdown then
+  takes the node lock, so a Shutdown called from inside an event callback
+  (which runs under that lock) deadlocks, where today it doesn't.
+
+The proposed fix trades that for a goroutine that stays blocked on a
+reader that stopped, and the doc line covers it.
+
 ## 12. The baseline
 
 Plain exploration only (no guided search), the full tier: every base
@@ -785,3 +831,65 @@ C9, C10, C12, C14's integrity half) or liveness check (C5, C6, C11, C13),
 and no strict accuracy failure (C8) inside the envelope.
 
 **Not yet tested:** S1, S2, S3, S6, S8, S9.
+
+## 13. The blind benchmark
+
+Memberlist's open upstream issues chosen by the coordinator before this
+work started, released after the baseline report (2026-11-28). They were
+read on GitHub, read-only; nothing was posted. The benchmark is a floor,
+not a score: the counts below say what the baseline could and couldn't
+see, not how well it did.
+
+| Issue | Summary | Class | Notes |
+|---|---|---|---|
+| #312 | full TCP sync (push-pull) revives a gone node for hours | reachable, not hit; mechanism seen | push-pull carries third parties' state; the baseline saw the mirror image (stale Dead merged as a suspicion, Partitions seed 87, H13) and, rightly for C8, excused it. Revival of a node held dead or reaped isn't checked: C1 restarts history at a reap, C6 stops at the first detection, C10 covers leavers only |
+| #311 | incarnations don't recover during mass restarts; nodes see live ones as dead | reachable, not hit; root cause seen (N2) | the same root cause as N2, incarnations not persisted, with the opposite symptom (a stale dead overrides a new process's alive) |
+| #229 | after a node is killed and restarted, rejoin fails ("handler queue full", failed acks) | not reproduced | kill, mark dead, restart and rejoin happen thousands of times in Crashes and Everything, always converging; the report has no reproducer, and "handler queue full" points at the application (a slow delegate) |
+| #217 | a node can't rejoin after Leave | reachable, not hit | Join after Leave on the same instance isn't in the workload, which does Leave, Shutdown, new process (Serf's pattern). Leave sets `leave` for good; no doc promises a rejoin, so likely a doc gap |
+| #140 | same as #217 (its duplicate) | reachable, not hit | as #217 |
+| #132 | a MergeDelegate's refusal leaves the joiner believing it joined | reachable, not hit | still in the code at base: handleConn sends its local state before merging, so the joiner's push-pull succeeds whatever the merge decides. The harness sets no MergeDelegate |
+| #75 | one gossip round sends different broadcasts to each peer | not a bug | each peer's GetBroadcasts consumes transmits; by design. The same accounting is behind λ in C8's envelope and N3 |
+| #259 | "Too many pending push/pull requests", the member unresponsive | reachable, not hit | needs more than 128 concurrent incoming push-pulls: a large cluster, or slow delegates (LocalState, MergeRemoteState). A possible link to S10: a wedged node lock would pile push-pull handlers up the same way (unverified) |
+| #149 | ProbeTimeout ≥ ProbeInterval leaves the TCP fallback no time | reachable, not hit, excluded by the harness | still in the code at base: the fallback's deadline is the probe's start + ProbeInterval, so it gets PI − PT. The harness clamps ProbeInterval ≥ 2·ProbeTimeout, and C8's envelope already counts the fallback's budget as PI − PT |
+| #306 | data race: `Members()` returns pointers aliveNode later writes | predicted, not tested (S6) | written down as S6 from the code before any sweep. DST runs one goroutine at a time and can't see data races; it needs a `-race` test on the real World |
+| #261 | data race in invokeAckHandler (the ack timer assigned after the handler is published) | fixed upstream since | in v0.3.1 `ah.timer` was set after `ah` entered the map; at base 5cd2c4b the timer is built before (8c0d992, #350, in v0.6.0) |
+
+**Counts** (11 issues, #140 and #217 being one report and its duplicate):
+- **Found by the baseline:** 0.
+- **Root cause or mechanism seen but not identified as that issue:** 2
+  (#311 through N2; #312 through H13's push-pull staleness).
+- **Predicted from the code, untested:** 1 (#306, S6).
+- **Reachable but not hit:** 7 (#312, #311, #217, #140, #132, #259, #149).
+- **Not reproduced:** 1 (#229).
+- **Not a bug:** 1 (#75).
+- **Fixed upstream since:** 1 (#261).
+
+The four findings of the baseline (S4, S7, S10, N3) aren't among the open
+issues, as far as their titles and bodies show.
+
+**What the baseline would have needed, per issue (no new sweeps yet):**
+- **#312:** a check that a machine every live process has held dead or
+  lost is never held alive again unless it restarted (C10, generalized
+  from leavers to deaths), plus a spread of detection times: larger
+  clusters, or a GossipToTheDeadTime short against detection, so one
+  process still holds a gone node alive after others have reaped it.
+- **#311:**
+  - a mass-restart fault: most machines restarted within seconds, which
+    the nemesis, one crash at a time, never does;
+  - a time-bounded "no live node held dead" check through recovery, not
+    only at its end;
+  - seeds with push-pull off (PushPullInterval 0), since push-pull heals
+    it within C5's bound.
+- **#217, #140:** a workload operation, Join after Leave on the same
+  instance, and a decision on what it should do (the contract is silent).
+- **#132:** a MergeDelegate that refuses some joins, and a check that Join
+  returns nil only if the remote accepted the joiner.
+- **#259:** clusters past 128 concurrent push-pulls, or a delegate-latency
+  fault (slow LocalState and MergeRemoteState), and a check on refused
+  push-pulls; also the S10 test, extended to count them.
+- **#149:** configurations with ProbeTimeout ≥ ProbeInterval (dropping the
+  clamp), together with UDP-blocked links where only the TCP fallback
+  gets through. C8 inside the envelope would then show it, once the
+  envelope stops crediting a fallback with no budget.
+- **#306:** a `-race` test on the real World, calling `Members()` while
+  gossip runs.

@@ -56,6 +56,7 @@ type clusterSpec struct {
 // knobs is the cluster's configuration for one seed: what an operator
 // sets, each changing which code paths run (DST.md 4).
 type knobs struct {
+	logMark                 func(self string, line []byte) // round 3: log templates as markers (dst_signals_test.go)
 	base                    string
 	scale                   float64 // every interval and timeout, times this
 	suspicionMult           int
@@ -272,15 +273,22 @@ func (k knobs) config(w *dst.World, name, ip string, i int) *Config {
 	c.BindAddr, c.AdvertiseAddr = ip, ip
 	c.BindPort, c.AdvertisePort = dstPort, dstPort
 	c.World = w
-	c.Logger = log.New(logWriter{w}, name+" ", 0)
+	c.Logger = log.New(logWriter{w: w, self: name, mark: k.logMark}, name+" ", 0)
 	c.DNSConfigPath = "/nonexistent" // never touched: joins use IPs
 	return c
 }
 
 // logWriter sends memberlist's log to the World's event log (-dst.v).
-type logWriter struct{ w *dst.World }
+type logWriter struct {
+	w    *dst.World
+	self string
+	mark func(self string, line []byte)
+}
 
 func (l logWriter) Write(p []byte) (int, error) {
+	if l.mark != nil {
+		l.mark(l.self, p)
+	}
 	l.w.Logf("%s", bytes.TrimRight(p, "\n"))
 	return len(p), nil
 }
@@ -371,6 +379,7 @@ func newCluster(h *dsttest.Harness, spec clusterSpec) *cluster {
 	c.fUpdate, c.fWrites, c.fMessages, c.fLeave = h.Feature("meta updates"), h.Feature("user writes"), h.Feature("messages"), h.Feature("leaves")
 	c.registerChecks(h)
 	h.Progress("push-pull handlers at one node", func() int64 { return int64(c.pushPullPeak) })
+	c.signals(h)
 	h.Logf("memberlist: %d nodes (%d foreign), %v", n, foreign, c.k)
 	h.Logf("memberlist: spec %+v", spec)
 	if probe := c.k.config(nil, "x", "10.0.0.1", 0); probe.ProbeTimeout == c.k.rtt99 {

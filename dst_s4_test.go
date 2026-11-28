@@ -56,7 +56,7 @@ func staleAck(h *dsttest.Harness, record func(error)) {
 			c.BindAddr, c.AdvertiseAddr, c.BindPort, c.AdvertisePort = ip, ip, dstPort, dstPort
 			c.ProbeInterval, c.ProbeTimeout = time.Hour, 300*time.Millisecond // no probes of its own
 			c.GossipInterval, c.PushPullInterval = 0, 0
-			c.Logger = log.New(logWriter{w}, name+" ", 0)
+			c.Logger = log.New(logWriter{w: w}, name+" ", 0)
 			return c
 		}
 		var bUp, bPaused, pinged, firstDone, done bool

@@ -22,7 +22,7 @@ func scriptConf(w *dst.World, name, ip string) *Config {
 	c := DefaultLocalConfig()
 	c.Name, c.World = name, w
 	c.BindAddr, c.AdvertiseAddr, c.BindPort, c.AdvertisePort = ip, ip, dstPort, dstPort
-	c.Logger = log.New(logWriter{w}, name+" ", 0)
+	c.Logger = log.New(logWriter{w: w}, name+" ", 0)
 	c.DNSConfigPath = "/nonexistent"
 	return c
 }

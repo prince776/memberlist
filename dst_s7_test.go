@@ -51,7 +51,7 @@ func TestReliableLostAfterStall(t *testing.T) {
 				c.Name, c.World = name, w
 				c.BindAddr, c.AdvertiseAddr, c.BindPort, c.AdvertisePort = ip, ip, dstPort, dstPort
 				c.TCPTimeout = tcpTimeout
-				c.Logger = log.New(logWriter{w}, name+" ", 0)
+				c.Logger = log.New(logWriter{w: w}, name+" ", 0)
 				return c
 			}
 			sink := &msgSink{}

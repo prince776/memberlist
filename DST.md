@@ -45,6 +45,7 @@ and PRs are not read until after the baseline.
 14. [Findings](#14-findings)
 15. [Future work](#15-future-work)
 16. [Library lessons](#16-library-lessons-proposals-for-go-dst-kit-not-built)
+17. [Proposal: the next round (not built)](#17-proposal-the-next-round-not-built)
 
 ## 1. The contract, from its users' side
 
@@ -1066,3 +1067,141 @@ into the library beyond L1–L4, L7 and the dstmigrate fixes already merged.
   conditioning strict checks on per-seed fault draws (the timeline plus a
   probability model), and on counting what falls outside, so the next
   gossip or consensus adopter doesn't rediscover it.
+
+## 17. Proposal: the next round (not built)
+
+As raft did: a more faithful world and more checks first, each check
+shown to fail on a planted bug (or on upstream code, with a fix switch
+that passes it), then the baseline again, then the benchmark rescored.
+Guided exploration waits for raft's phase 4.
+
+"Lives in" is H (harness, in this fork) or L (go-dst-kit, needing
+Prince's OK). Checks continue the C numbering. "Proof it can fail" is the
+planted bug, or upstream itself where upstream is expected to fail; then
+a fix switch must pass it, so the check is shown both ways.
+
+### 17.1 The items, cheapest first
+
+| # | Item | Lives in | Check | Proof it can fail |
+|---|---|---|---|---|
+| A1 | **A refusing MergeDelegate (#132).** Each process gets a MergeDelegate; a share of seeds adds 1–2 *foreign* nodes (meta `dc=other`, Consul's datacenter or segment mismatch) that cluster members refuse | H | **C16 (join agreement):** Join returning nil means some contacted member accepted the joiner and holds it; a refused node is never held alive by a member that refused it, and holds no member that refused it after Join returned | Upstream expected to fail the first half (handleConn sends its state before merging). Fix switch `fix-merge-refusal` (merge before replying, error to the joiner); plant `merge-ignores-refusal` (the refusing side keeps the joiner) for the second half |
+| A2 | **ProbeTimeout ≥ ProbeInterval (#149).** A share of seeds drops the clamp ProbeInterval ≥ 2·ProbeTimeout. In those seeds C8's envelope stops crediting a TCP fallback with no budget (PI − PT ≤ 0). Plus a scenario test: 2 nodes, UDP blocked both ways, TCP fine | H | **C17 (fallback works):** with TCP pings on and protocol ≥ 3 on both ends, a prober never declares dead a target it can reach over TCP within the fallback's time, which is ProbeInterval from when the fallback starts (#149's proposal; the doc gives no other) | Upstream expected to fail in the PT ≥ PI seeds and the scenario. Fix switch `fix-fallback-deadline` (the deadline set when the fallback starts). Plant `fallback-never` (the fallback skipped) fails C17 in ordinary configs |
+| A3 | **Mass restarts (#311).** The P1 nemesis below, as a new fault class, also with push-pull off (PushPullInterval 0) in a share of seeds | L (P1) + H | **C18 (no stale death):** through recovery, a node up and in one process for longer than W is held dead by no running process for longer than S = 2·pushPullScale + max suspicion + 1s (with push-pull off, S is the end of recovery, and the issue's symptom is C5 failing) | Plant `merge-ignores-dead-self` (mergeState drops a remote Dead about the local node, so it never refutes) |
+| A4 | **No revival (#312).** C10 generalized from leavers to deaths, plus seeds that spread detection out (GossipToTheDeadTime short against detection, larger clusters, A9) | H | **C19:** once every running process has held a machine's current process dead or forgotten it, no process holds that process alive again; only a new process (a restart) may come back | Plant `merge-revives-dead` (a remote Dead at incarnation k merged as alive at k+1: C1 sees a forward move, C19 a revival) |
+| A5 | **Join after Leave on one instance (#217, #140),** a workload operation. Proposed contract: *Leave is final for the instance; a later Join returns an error* (`errLeft`, and Serf's pattern: a new instance). The alternative, a real rejoin, would have to clear `leave`, bump the incarnation and re-announce; it's more than these issues ask | H | **C20:** Join after Leave returns an error, or (under the alternative) the node is an alive member everywhere within B | Upstream expected to fail (nil returned, the node stays Left everywhere); fix switch `fix-join-after-leave` (return `errLeft`) |
+| A6 | **S2 and S3, scripted.** A hook between UpdateNode's (and Leave's) incarnation draw and its aliveNode (deadNode) call suspects the local node and waits for the refutation | H | C13 and C12, as built | Upstream expected to fail: UpdateNode(0) blocks for good, or Leave doesn't leave. Fix switch `fix-inc-under-lock` (the incarnation taken under the node lock). The plants `update-stale-inc` and `leave-stale-inc` already prove C13 and C12 |
+| A7 | **S1** (`Node.State` never maintained) | H | **C21:** the Node an event or `Members()` hands out has `State` equal to the node map's (Left for a leaver, Dead for a failure) | Upstream fails always (the field shadows it); fix switch `fix-node-state` |
+
+### 17.2 More faithful to real deployments
+
+What Consul (through Serf), Alertmanager, Nomad and Grafana's dskit
+(Mimir, Loki, Tempo) do that the harness doesn't, in rough order of
+likely yield per cost:
+
+| # | Item | Lives in | Check | Proof it can fail |
+|---|---|---|---|---|
+| A8 | **Key rotation** (Consul and Serf: InstallKey, UseKey, RemoveKey, rolled node by node), and turning encryption on in a live cluster (GossipVerifyIncoming/Outgoing off, then on: Consul's documented procedure) | H | C5 through the rotation; **C22:** no packet or stream encrypted only with a removed key is accepted | Plant `keyring-keeps-removed` (RemoveKey leaves the key usable) |
+| A9 | **Larger clusters.** n up to 32 in a share of seeds (today 1–9), with bounds and the envelope scaling. Detection spread (A4), dissemination residue and push-pull scaling only show past ~10 | H | all, as built | the existing plants, rerun at n ≥ 16 |
+| A10 | **Big state.** Meta near MetaMaxSize (512 bytes), and push-pull user state of hundreds of KB (dskit's KV rings, Alertmanager's silences and notification log); exercises TCPTimeout on big payloads (S7), UDPBufferSize and compression | H | C11, C14, as built | `pushpull-no-userstate` (exists); plant `meta-truncated` |
+| A11 | **A TCP-only transport** (dskit's TCPTransport sends packets over TCP): a WorldTransport whose packets travel as short TCP exchanges. Changes failure modes completely: no datagram loss, connect timeouts instead | H (the WorldTransport hook exists) | all, as built | the existing plants under the new transport |
+| A12 | **Address changes on restart** (Kubernetes pods: same name, new IP), with DeadNodeReclaimTime and a ConflictDelegate; IP reuse by a different name | H (a node moving to a spare machine) | **C23:** a name has one live address in every view once converged; a reclaimed name isn't resurrected at its old address. Also S9, out until now | Plant `reclaim-ignores-time` (reclaims before DeadNodeReclaimTime) |
+| A13 | **AliveDelegate refusals** (Consul rejects nodes of another segment) | H | C16's second half, for alives | Plant `alive-delegate-ignored` |
+| A14 | **Delegate latency** (slow NotifyMsg, LocalState, MergeRemoteState, event delivery): Alertmanager's and dskit's delegates do real work. For #259, with many push-pulls; and S10's wedge piling up push-pulls | L (P2) or H (a wrapper) | **C24:** a member stays responsive (probes acked, push-pull served) while its delegate is slow but bounded; refused push-pulls counted | Plant `pushpull-handler-leaks` (the pending counter never decremented) |
+| A15 | **Periodic rejoin** (dskit's rejoin interval, Alertmanager's reconnect timeout) alongside Serf's reconnect | H (agent variant) | C5 with each agent | as A3 |
+| A16 | **Data races** (S6, #306): a short `-race` test on the real World, calling Members() and LocalNode() while gossip runs | H (not DST) | the race detector | it fails upstream; fix switch `fix-copy-nodes` (copies out) |
+
+Not proposed: datagram fragmentation (L5, low yield at 1400-byte
+buffers) and clock steps (go-dst-kit models offsets and drift, not steps;
+memberlist times durations on one clock, so steps matter little; P7 if
+another adopter needs them).
+
+### 17.3 P1: a mass-restart nemesis, in detail (needs Prince's OK)
+
+**API (dsttest):**
+
+```go
+type Faults struct {
+	...
+	// MassRestart restarts most of the crashable machines at once, now
+	// and then: a rolling deploy or a power event. Crash and Kill decide
+	// the kind (crash: unsynced disk writes lost; kill: the host stays
+	// up); with neither, crashes. Lost and NeverCrash machines are spared.
+	MassRestart bool
+}
+
+type Swarm struct {
+	...
+	MassRestartEvery  time.Duration // mean time between mass restarts (0: none)
+	MassRestartShare  float64       // share of the crashable machines each takes down, 0.5 to 1
+	MassRestartSpread time.Duration // the window their crashes fall in: 0 (a power event) to 10s (a fast rolling deploy)
+	MassRestartDown   time.Duration // mean time each stays down
+}
+```
+
+- **Draws:** from a stream of their own, seeded from the seed, as L7, and
+  whatever Faults says. Every other field of every seed is unchanged.
+- **Schedule:** only in the fault phase. At each mass restart the nemesis
+  picks ⌈share·k⌉ of the k crashable machines, gives each a crash time
+  uniform in [t, t+spread], and restarts each after its own downtime
+  (exponential, mean MassRestartDown).
+- **Visibility:** the event log says `nemesis: mass restart (6 of 8
+  within 1.2s)`. The downtimes appear in Machine.Downtime (L2) as any
+  crash.
+
+**Law (dsttest's Verified, an added entry):**
+- `[mass-restart]` With Faults.MassRestart, across seeds:
+  - each mass restart takes at least ⌈MassRestartShare·k⌉ of the k
+    crashable machines down within MassRestartSpread of its start, and
+    each one comes back;
+  - none is a NeverCrash or lost machine, and none happens in the
+    recovery phase;
+  - without the fault, none happens;
+  - every Swarm field but the MassRestart ones, and every seed's other
+    fault times, are what the seed draws without it.
+
+**Negative test (TestMassRestart):**
+1. A sweep of 60 seeds with MassRestart and Crash on. From the timeline
+   (Downtime intervals, independent of the nemesis's own bookkeeping),
+   group the downs into events; each must have the share within the
+   spread.
+2. Against vacuity, some seed has every crashable machine down at once
+   (overlapping downtimes), and some seed spreads its event over more
+   than a second.
+3. NeverCrash machines never go down, and nothing goes down in recovery.
+4. The draw compared with the noMassRestart switch (as TestGrayMild):
+   identical seeds apart from the new fields, and identical crash and
+   partition times.
+
+**Hand-breaks**, each to fail the test:
+- the share ignored (one machine per event);
+- the draws moved onto the main stream;
+- an event scheduled into recovery;
+- a NeverCrash machine taken.
+
+### 17.4 The rerun plan
+
+1. **Build in the order above.** Each check is shown to fail (plant, or
+   upstream with its fix passing) before it counts. Quick tier after each
+   item, the full tier for each new class in the background, one at a
+   time, only when the machine is free.
+2. **Baseline v2.** The 9 classes as before, plus new classes, 200 seeds
+   each from seed 1, full tier, about 4 hours at GOMAXPROCS=4:
+   - MassRestart, with push-pull on and off;
+   - Foreign (A1, A13);
+   - KeyRotation (A8);
+   - Large (A9, with A10's big state);
+   - TCPTransport (A11);
+   - Moving (A12).
+
+   Every failure is classified as before, every relaxation counted per
+   seed, and the first run reported next to its confirmation run.
+3. **The benchmark rescored.** The same 11 issues, in two columns:
+   - **blind:** the 0 of 11, unchanged and always shown;
+   - **targeted:** found after the list was known.
+
+   A targeted find is marked as aimed (A1 to A7) or incidental (found by
+   A8 to A16, or by a check not aimed at it), since the list was known
+   either way. Findings new to the rerun that aren't benchmark issues
+   join section 14 as before.
+4. **Report** per item: built, its proof shown, its baseline counts, and
+   what it found.

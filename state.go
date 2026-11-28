@@ -14,6 +14,7 @@ import (
 
 	metrics "github.com/hashicorp/go-metrics"
 	"github.com/prince776/go-dst-kit/dst"
+	"github.com/prince776/go-dst-kit/dstbugs"
 )
 
 type NodeStateType int
@@ -173,7 +174,7 @@ func (m *Memberlist) schedule() {
 // message is received until a stop tick arrives.
 func (m *Memberlist) triggerFunc(stagger time.Duration, C dst.Chan[time.Time], stop dst.Chan[struct{}], f func()) {
 	// Use a random stagger to avoid synchronizing.
-	randStagger := time.Duration(m.world().Rand().Int64N(int64(stagger)))
+	randStagger := dst.N(m.world().Rand(), stagger)
 	{
 		var sel1 int
 		dst.Select(m.world(),
@@ -215,7 +216,7 @@ func (m *Memberlist) pushPullTrigger(stop dst.Chan[struct{}]) {
 	interval := m.config.PushPullInterval
 
 	// Use a random stagger to avoid synchronizing.
-	randStagger := time.Duration(m.world().Rand().Int64N(int64(interval)))
+	randStagger := dst.N(m.world().Rand(), interval)
 	{
 		var sel3 int
 		dst.Select(m.world(),
@@ -444,7 +445,7 @@ func (m *Memberlist) probeNode(node *nodeState) {
 		switch sel5 {
 		case 1:
 			v := sel5v1
-			if v.Complete && bug("false-deaths") && m.world().Rand().IntN(20) == 0 {
+			if v.Complete && dstbugs.Bug("false-deaths") && m.world().Rand().IntN(20) == 0 {
 				s := suspect{Incarnation: node.Incarnation, Node: node.Name, From: m.config.Name}
 				m.suspectNode(&s)
 				return
@@ -524,9 +525,10 @@ HANDLE_REMOTE_FAILURE:
 	disableTcpPings := m.config.DisableTcpPings ||
 		(m.config.DisableTcpPingsForNode != nil && m.config.DisableTcpPingsForNode(node.Name))
 	if (!disableTcpPings) && (node.PMax >= 3) {
+		m.dstFallbackWanted(node.Name)
 		m.world().Go(func() {
 			defer fallbackCh.Close()
-			if bug("fallback-never") {
+			if dstbugs.Bug("fallback-never") {
 				return
 			}
 			deadline := deadline
@@ -568,6 +570,7 @@ HANDLE_REMOTE_FAILURE:
 			return
 		}
 	}
+	m.dstFallbackDone(node.Name)
 
 	// Update our self-awareness based on the results of this failed probe.
 	// If we don't have peers who will send nacks then we penalize for any
@@ -993,7 +996,7 @@ func (m *Memberlist) setAckHandler(seqNo uint32, ackFn func([]byte, time.Time), 
 // Invokes an ack handler if any is associated, and reaps the handler immediately
 func (m *Memberlist) invokeAckHandler(ack ackResp, timestamp time.Time) {
 	m.ackLock.Lock()
-	if _, prev := m.ackHandlers[ack.SeqNo-1]; bug("ack-any-seq") && prev {
+	if _, prev := m.ackHandlers[ack.SeqNo-1]; dstbugs.Bug("ack-any-seq") && prev {
 		ack.SeqNo--
 	}
 	ah, ok := m.ackHandlers[ack.SeqNo]
@@ -1028,7 +1031,7 @@ func (m *Memberlist) refute(me *nodeState, accusedInc uint32) {
 	if accusedInc >= inc {
 		inc = m.skipIncarnation(accusedInc - inc + 1)
 	}
-	if bug("refute-no-bump") {
+	if dstbugs.Bug("refute-no-bump") {
 		inc = accusedInc
 	}
 	me.Incarnation = inc
@@ -1101,7 +1104,7 @@ func (m *Memberlist) aliveNode(a *alive, notify dst.Chan[struct{}], bootstrap bo
 			DMax: a.Vsn[4],
 			DCur: a.Vsn[5],
 		}
-		if err := m.config.Alive.NotifyAlive(node); err != nil {
+		if err := m.config.Alive.NotifyAlive(node); err != nil && !dstbugs.Bug("alive-delegate-ignored") {
 			m.logger.Printf("[WARN] memberlist: ignoring alive message for '%s': %s",
 				a.Node, err)
 			return
@@ -1164,7 +1167,7 @@ func (m *Memberlist) aliveNode(a *alive, notify dst.Chan[struct{}], bootstrap bo
 				m.world().Since(state.StateChange) > m.config.DeadNodeReclaimTime)
 
 			// Allow the address to be updated if a dead node is being replaced.
-			if state.State == StateLeft || (state.State == StateDead && canReclaim) || bug("reclaim-ignores-state") && a.Incarnation >= state.Incarnation {
+			if state.State == StateLeft || (state.State == StateDead && canReclaim) || dstbugs.Bug("reclaim-ignores-state") && a.Incarnation >= state.Incarnation {
 				m.logger.Printf("[INFO] memberlist: Updating address for left or failed node %s from %v:%d to %v:%d",
 					state.Name, state.Addr, state.Port, net.IP(a.Addr), a.Port)
 				updatesNode = true
@@ -1189,7 +1192,7 @@ func (m *Memberlist) aliveNode(a *alive, notify dst.Chan[struct{}], bootstrap bo
 
 	// Bail if the incarnation number is older, and this is not about us
 	isLocalNode := state.Name == m.config.Name
-	if (a.Incarnation < state.Incarnation || a.Incarnation == state.Incarnation && !bug("alive-equal-inc")) && !isLocalNode && !updatesNode {
+	if (a.Incarnation < state.Incarnation || a.Incarnation == state.Incarnation && !dstbugs.Bug("alive-equal-inc")) && !isLocalNode && !updatesNode {
 		return
 	}
 
@@ -1247,7 +1250,7 @@ func (m *Memberlist) aliveNode(a *alive, notify dst.Chan[struct{}], bootstrap bo
 		// Update the state and incarnation number
 		state.Incarnation = a.Incarnation
 		state.Meta = a.Meta
-		if bug("meta-truncated") && !isLocalNode && len(state.Meta) > 256 {
+		if dstbugs.Bug("meta-truncated") && !isLocalNode && len(state.Meta) > 256 {
 			state.Meta = state.Meta[:256]
 		}
 		state.Addr = a.Addr
@@ -1266,7 +1269,7 @@ func (m *Memberlist) aliveNode(a *alive, notify dst.Chan[struct{}], bootstrap bo
 
 	// Notify the delegate of any relevant updates
 	if m.config.Events != nil {
-		if oldState == StateDead || oldState == StateLeft || bug("join-on-suspect") && oldState == StateSuspect {
+		if oldState == StateDead || oldState == StateLeft || dstbugs.Bug("join-on-suspect") && oldState == StateSuspect {
 			// if Dead/Left -> Alive, notify of join
 			m.notifyEvent(NodeJoin, &state.Node)
 
@@ -1312,7 +1315,7 @@ func (m *Memberlist) suspectNode(s *suspect) {
 	}
 
 	// If this is us we need to refute, otherwise re-broadcast
-	if state.Name == m.config.Name && !bug("suspect-self") {
+	if state.Name == m.config.Name && !dstbugs.Bug("suspect-self") {
 		m.refute(state, s.Incarnation)
 		m.logger.Printf("[WARN] memberlist: Refuting a suspect message (from: %s)", s.From)
 		return // Do not mark ourself suspect
@@ -1354,7 +1357,7 @@ func (m *Memberlist) suspectNode(s *suspect) {
 
 		m.nodeLock.Lock()
 		state, ok := m.nodeMap[s.Node]
-		timeout := ok && (state.State == StateSuspect && state.StateChange.Equal(changeTime) || bug("false-deaths") && state.State == StateAlive)
+		timeout := ok && (state.State == StateSuspect && state.StateChange.Equal(changeTime) || dstbugs.Bug("false-deaths") && state.State == StateAlive)
 		if timeout {
 			d = &dead{Incarnation: state.Incarnation, Node: state.Name, From: m.config.Name}
 		}
@@ -1445,18 +1448,18 @@ func (m *Memberlist) deadNode(d *dead) {
 // state transfer
 func (m *Memberlist) mergeState(remote []pushNodeState) {
 	for _, r := range remote {
-		if bug("dead-as-left") && r.State == StateDead {
+		if dstbugs.Bug("dead-as-left") && r.State == StateDead {
 			r.State = StateLeft
 		}
-		if bug("merge-ignores-dead-self") && r.Name == m.config.Name && r.State != StateAlive {
+		if dstbugs.Bug("merge-ignores-dead-self") && r.Name == m.config.Name && r.State != StateAlive {
 			continue // never refuted: a stale death of ours stays
 		}
 		switch r.State {
 		case StateAlive:
-			if _, known := m.nodeMap[r.Name]; bug("pushpull-skips-new") && !known {
+			if _, known := m.nodeMap[r.Name]; dstbugs.Bug("pushpull-skips-new") && !known {
 				continue
 			}
-			if bug("merge-bumps-inc") && r.Name != m.config.Name {
+			if dstbugs.Bug("merge-bumps-inc") && r.Name != m.config.Name {
 				r.Incarnation++
 			}
 			a := alive{

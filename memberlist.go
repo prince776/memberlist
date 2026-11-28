@@ -34,6 +34,7 @@ import (
 	"github.com/hashicorp/go-sockaddr"
 	"github.com/miekg/dns"
 	"github.com/prince776/go-dst-kit/dst"
+	"github.com/prince776/go-dst-kit/dstbugs"
 )
 
 var errNodeNamesAreRequired = errors.New("memberlist: node names are required by configuration but one was not provided")
@@ -311,7 +312,7 @@ func (m *Memberlist) Join(existing []string) (int, error) {
 				err = fmt.Errorf("failed to join %s: %v", a.Addr, err)
 				errs = multierror.Append(errs, err)
 				m.logger.Printf("[DEBUG] memberlist: %v", err)
-				if bug("join-counts-failures") {
+				if dstbugs.Bug("join-counts-failures") {
 					numSuccess++
 				}
 				continue
@@ -566,8 +567,15 @@ func (m *Memberlist) UpdateNode(timeout time.Duration) error {
 		Meta:        meta,
 		Vsn:         m.config.BuildVsnArray(),
 	}
-	if bug("update-stale-inc") {
+	if dstbugs.Bug("update-stale-inc") {
 		a.Incarnation = 0
+	}
+	if fixed("fix-meta-fits-packet") {
+		// N6's candidate fix: gossip skips a message larger than a packet,
+		// so such an update would never be broadcast; say so now.
+		if err := m.aliveFitsPacket(&a); err != nil {
+			return err
+		}
 	}
 	notifyCh := dst.MakeChan[struct{}](m.world(), 0)
 	m.dstSelfRace("update")
@@ -715,7 +723,7 @@ func (m *Memberlist) Leave(timeout time.Duration) error {
 		m.nodeLock.Lock()
 		state, ok := m.nodeMap[m.config.Name]
 		incarnation := state.Incarnation
-		if bug("leave-stale-inc") {
+		if dstbugs.Bug("leave-stale-inc") {
 			incarnation--
 		}
 		name := state.Name
@@ -825,7 +833,7 @@ func (m *Memberlist) Shutdown() error {
 		m.logger.Printf("[ERR] Failed to shutdown transport: %v", err)
 	}
 
-	if bug("fix-s10-lock") {
+	if dstbugs.Fix("fix-s10-lock") {
 		m.nodeLock.Lock()
 		m.closing = true
 		m.nodeLock.Unlock()

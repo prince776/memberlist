@@ -18,6 +18,7 @@ import (
 	metrics "github.com/hashicorp/go-metrics"
 	"github.com/hashicorp/go-msgpack/v2/codec"
 	"github.com/prince776/go-dst-kit/dst"
+	"github.com/prince776/go-dst-kit/dstbugs"
 )
 
 // This is the minimum and maximum protocol version that we can
@@ -317,9 +318,13 @@ func (m *Memberlist) handleConn(conn net.Conn) {
 
 	switch msgType {
 	case userMsg:
+		if dstbugs.Bug("reliable-acks-undelivered") && dstbugs.Fix("fix-reliable-ack") {
+			_, _ = conn.Write([]byte{1}) // acked, but never read or delivered
+			return
+		}
 		if err := m.readUserMsg(bufConn, dec); err != nil {
 			m.logger.Printf("[ERR] memberlist: Failed to receive user message: %s %s", err, LogConn(conn))
-		} else if bug("fix-reliable-ack") {
+		} else if dstbugs.Fix("fix-reliable-ack") {
 			_, _ = conn.Write([]byte{1})
 		}
 	case pushPullMsg:
@@ -327,7 +332,7 @@ func (m *Memberlist) handleConn(conn net.Conn) {
 		numConcurrent := m.pushPullReq.Add(1)
 		m.dstPushPull(1, false)
 		defer m.dstPushPull(-1, false)
-		if !bug("pushpull-handler-leaks") {
+		if !dstbugs.Bug("pushpull-handler-leaks") {
 			defer m.pushPullReq.Add(^uint32(0))
 		}
 
@@ -354,7 +359,7 @@ func (m *Memberlist) handleConn(conn net.Conn) {
 			}
 			if err := m.notifyMerge(remoteNodes); err != nil {
 				m.logger.Printf("[ERR] memberlist: Refused push/pull merge: %s %s", err, LogConn(conn))
-				if bug("merge-ignores-refusal") {
+				if dstbugs.Bug("merge-ignores-refusal") {
 					m.mergeState(remoteNodes)
 				}
 				return
@@ -1040,10 +1045,10 @@ func (m *Memberlist) sendUserMsg(a Address, sendBuf []byte) error {
 		return err
 	}
 
-	if bug("reliable-drops-tail") {
+	if dstbugs.Bug("reliable-drops-tail") {
 		bufConn.Truncate(bufConn.Len() - 1)
 	}
-	if err := m.rawSendMsgStream(conn, bufConn.Bytes(), m.config.Label); err != nil || !bug("fix-reliable-ack") {
+	if err := m.rawSendMsgStream(conn, bufConn.Bytes(), m.config.Label); err != nil || !dstbugs.Fix("fix-reliable-ack") {
 		return err
 	}
 	_ = conn.SetDeadline(m.world().Now().Add(m.config.TCPTimeout))
@@ -1119,7 +1124,7 @@ func (m *Memberlist) sendLocalState(conn net.Conn, join bool, streamLabel string
 		localNodes[idx].Port = n.Port
 		localNodes[idx].Incarnation = n.Incarnation
 		localNodes[idx].State = n.State
-		if bug("pushpull-revives-dead") && n.State == StateDead {
+		if dstbugs.Bug("pushpull-revives-dead") && n.State == StateDead {
 			localNodes[idx].State = StateAlive
 		}
 		localNodes[idx].Meta = n.Meta
@@ -1378,7 +1383,7 @@ func (m *Memberlist) readRemoteState(bufConn io.Reader, dec *codec.Decoder) (boo
 		}
 	}
 
-	if bug("pushpull-no-userstate") {
+	if dstbugs.Bug("pushpull-no-userstate") {
 		userBuf = nil
 	}
 	return header.Join, remoteNodes, userBuf, nil

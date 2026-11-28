@@ -5,10 +5,9 @@ package memberlist
 import (
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/prince776/go-dst-kit/dst"
 	"time"
 
 	"github.com/prince776/go-dst-kit/dsttest"
@@ -24,14 +23,11 @@ func sweep(t *testing.T, o dsttest.Options, spec clusterSpec) {
 func setup(o dsttest.Options, spec clusterSpec) func(h *dsttest.Harness) {
 	return func(h *dsttest.Harness) {
 		c := newCluster(h, spec)
-		c.runFor = o.FaultPhase + o.RecoveryPhase
+		c.begin(o)
 		c.checkConvergence(h)
 		if o.Faults.Loss {
 			c.checkCompleteness(h, true)
 		}
-		h.Final("C14: reliable messages delivered", func(*dst.World) error { return c.checkDelivery(h) })
-		h.Final("C8: strict accuracy inside the envelope", c.checkAccuracy)
-		h.Final("C19: still converged at the end", c.checkStillConverged)
 		h.Expect("node joined at boot", "cluster converged", "user state converged", "probe completed", "message delivered", "node left and shut down")
 	}
 }
@@ -244,5 +240,35 @@ func TestDSTMassRestart(t *testing.T) {
 func TestDSTMoving(t *testing.T) {
 	spec := quick
 	spec.moving = true
+	sweep(t, quickOpts(dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true}), spec)
+}
+
+// TestDSTLarge (A9, R1, R4): 16 to 32 nodes under mass restarts, kills,
+// partitions and loss, with join seeds (push-pull off in a quarter). Big
+// state (A10) is drawn as everywhere.
+func TestDSTLarge(t *testing.T) {
+	spec := quick
+	spec.large, spec.mass = true, true
+	o := quickOpts(dsttest.Faults{MassRestart: true, Kill: true, Partition: true, Loss: true})
+	if s := os.Getenv("DST_LARGE_SEEDS"); s != "" {
+		o.Seeds, _ = strconv.Atoi(s)
+	}
+	sweep(t, o, spec)
+}
+
+// TestDSTTCPTransport (A11): every node on the TCP-only transport, under
+// crashes, partitions and network faults.
+func TestDSTTCPTransport(t *testing.T) {
+	spec := quick
+	spec.tcpOnly = true
+	sweep(t, quickOpts(dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true, Pause: true}), spec)
+}
+
+// TestDSTKeys (A8): a key rollout in every seed (rotate where encryption
+// is drawn on, enable where off), under crashes, partitions and network
+// faults; then the intruder (C22).
+func TestDSTKeys(t *testing.T) {
+	spec := quick
+	spec.keys = true
 	sweep(t, quickOpts(dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true}), spec)
 }

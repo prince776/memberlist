@@ -6,7 +6,6 @@ package memberlist
 import (
 	"bytes"
 	"io"
-	"net"
 	"strings"
 	"testing"
 
@@ -166,7 +165,7 @@ func TestAddLabelHeaderToStream(t *testing.T) {
 	suffixData := "EXTRA DATA"
 
 	run := func(t *testing.T, tc testcase) {
-		server, client := net.Pipe()
+		server, client := dst.NetPipe(theRealWorld())
 		defer func() {
 			_ = server.Close()
 		}()
@@ -260,7 +259,7 @@ func TestRemoveLabelHeaderFromStream(t *testing.T) {
 	}
 
 	run := func(t *testing.T, tc testcase) {
-		server, client := net.Pipe()
+		server, client := dst.NetPipe(theRealWorld())
 		defer func() {
 			_ = server.Close()
 		}()

@@ -9,6 +9,7 @@ package memberlist
 import (
 	"log"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,12 +27,49 @@ func scriptConf(w *dst.World, name, ip string) *Config {
 	return c
 }
 
-// withBugs runs fn with DSTBUG set to on.
+// withBugs runs fn with the switches on (setSwitches).
 func withBugs(on string, fn func()) {
-	activeBug = on
-	os.Setenv("DSTBUG", on)
-	defer func() { activeBug = ""; os.Unsetenv("DSTBUG") }()
+	defer setSwitches(on)()
 	fn()
+}
+
+// setSwitches turns on the comma-separated switches on: each "fix-..."
+// in $DSTFIX (dstbugs.Fix), the rest (planted bugs, "upstream-..." and
+// "harness-..." switches) in $DSTBUG (dstbugs.Bug). It returns what
+// restores both.
+func setSwitches(on string) (restore func()) {
+	oldBug, hadBug := os.LookupEnv("DSTBUG")
+	oldFix, hadFix := os.LookupEnv("DSTFIX")
+	env := switchEnv(on)
+	os.Setenv("DSTBUG", strings.TrimPrefix(env[0], "DSTBUG="))
+	os.Setenv("DSTFIX", strings.TrimPrefix(env[1], "DSTFIX="))
+	return func() {
+		for _, e := range []struct {
+			k, v string
+			had  bool
+		}{{"DSTBUG", oldBug, hadBug}, {"DSTFIX", oldFix, hadFix}} {
+			if e.had {
+				os.Setenv(e.k, e.v)
+			} else {
+				os.Unsetenv(e.k)
+			}
+		}
+	}
+}
+
+// switchEnv is on as $DSTBUG and $DSTFIX assignments (setSwitches).
+func switchEnv(on string) []string {
+	var bugs, fixes []string
+	for _, n := range strings.Split(on, ",") {
+		switch n = strings.TrimSpace(n); {
+		case n == "":
+		case strings.HasPrefix(n, "fix-"):
+			fixes = append(fixes, n)
+		default:
+			bugs = append(bugs, n)
+		}
+	}
+	return []string{"DSTBUG=" + strings.Join(bugs, ","), "DSTFIX=" + strings.Join(fixes, ",")}
 }
 
 // events is an EventDelegate that hands each event to fn.

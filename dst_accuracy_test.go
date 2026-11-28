@@ -49,6 +49,7 @@ import (
 	"time"
 
 	"github.com/prince776/go-dst-kit/dst"
+	"github.com/prince776/go-dst-kit/dstbugs"
 	"github.com/prince776/go-dst-kit/dsttest"
 )
 
@@ -80,7 +81,7 @@ func (c *cluster) onDeclared(a *agent, name string, inc uint32, conf, k int, ela
 		want = min
 	}
 	if slack := time.Millisecond + want/500; elapsed < want-slack {
-		c.h.Failf("C7: %s (boot %d) declared %s dead %v after suspecting it, under the floor %v (%d of %d confirmations, min %v, max %v)", a.nd.name, a.boot, name, elapsed, want, conf, k, min, max)
+		c.failf(C7, "%s (boot %d) declared %s dead %v after suspecting it, under the floor %v (%d of %d confirmations, min %v, max %v)", a.nd.name, a.boot, name, elapsed, want, conf, k, min, max)
 	}
 	c.h.Sometimes("a suspicion timed out")
 	if conf >= k && k > 0 {
@@ -132,7 +133,7 @@ func (c *cluster) model(recovery bool) probeModel {
 	n := len(c.nodes)
 	pt, pi, rtt := conf.ProbeTimeout, conf.ProbeInterval, c.k.rtt99
 	fallback := pi - pt // the TCP fallback's time: what's left of the probe interval
-	if bug("fix-fallback-deadline") {
+	if dstbugs.Fix("fix-fallback-deadline") {
 		fallback = pi // #149's fix: a probe interval from its own start
 	}
 	ms := c.minSuspicion()
@@ -149,6 +150,10 @@ func (c *cluster) model(recovery bool) probeModel {
 		return l
 	}
 	pd := func(a, b *node) float64 { // a datagram a->b is lost
+		if c.k.tcpOnly {
+			// A packet is a dial and a write: a reset at either loses it.
+			return 1 - (1-reset)*(1-reset)
+		}
 		l := link(a, b)
 		if l.UDPBlocked {
 			return 1
@@ -162,10 +167,38 @@ func (c *cluster) model(recovery bool) probeModel {
 		return pd(a, b)
 	}
 	rt := func(a, b *node) time.Duration { return link(a, b).Extra + link(b, a).Extra }
+	// late(k, x) is the chance k writes' latencies (MinLatency plus an
+	// exponential tail, capped at 10x its mean) add up to more than x:
+	// the tail past the operator's p99, which a probe whose wait barely
+	// covers it hits (round 2, A9: 32 nodes probing every 21ms hit it
+	// several times a recovery).
+	late := func(k int, x time.Duration) float64 {
+		if c.k.tcpOnly {
+			k *= 3 // each packet a handshake and a write
+		}
+		x -= time.Duration(k) * sw.MinLatency
+		if x <= 0 {
+			return 1
+		}
+		if sw.MeanLatency <= 0 {
+			return 0
+		}
+		y := float64(x) / float64(sw.MeanLatency)
+		if y >= 10*float64(k) {
+			return 0
+		}
+		term, sum := 1.0, 1.0
+		for i := 1; i < k; i++ {
+			term *= y / float64(i)
+			sum += term
+		}
+		return math.Min(1, sum*math.Exp(-y))
+	}
 	stall := func(a *node, budget time.Duration) float64 { // a stall of a outlasts budget
 		if !a.m.Slow() || sw.SlowStall <= 0 {
 			return 0
 		}
+		budget = max(budget, 0)
 		duty := float64(sw.SlowStall) / float64(sw.SlowStall+sw.SlowStallEvery)
 		return duty * math.Exp(-float64(budget)/float64(sw.SlowStall))
 	}
@@ -202,13 +235,11 @@ func (c *cluster) model(recovery bool) probeModel {
 		m.missed = math.Min(1, float64(n-1)*residue)
 	}
 	m.pFail = func(i, j *node) float64 {
-		direct := 1.0
-		if wait := min(pt, pi); rt(i, j)+rtt <= wait { // the ack handler expires at the probe interval
-			direct = 1 - ok(pd(i, j), pd(j, i), stall(j, wait-rtt))
-		}
+		wait := min(pt, pi) // the ack handler expires at the probe interval
+		direct := 1 - ok(pd(i, j), pd(j, i), stall(j, wait-rtt), late(2, wait-rt(i, j)))
 		tcp := 1.0
-		if !conf.DisableTcpPings && c.k.protocol[i.i] >= 3 && c.k.protocol[j.i] >= 3 && 2*rt(i, j)+2*rtt <= fallback {
-			tcp = 1 - ok(link(i, j).Loss, link(j, i).Loss, reset, reset, reset, reset, stall(j, fallback-rtt))
+		if !conf.DisableTcpPings && c.k.protocol[i.i] >= 3 && c.k.protocol[j.i] >= 3 {
+			tcp = 1 - ok(link(i, j).Loss, link(j, i).Loss, reset, reset, reset, reset, stall(j, fallback-rtt), late(4, fallback-2*rt(i, j)))
 		}
 		indirect := 1.0
 		if kk := min(conf.IndirectChecks, n-2); kk > 0 {
@@ -217,11 +248,7 @@ func (c *cluster) model(recovery bool) probeModel {
 				if m == i || m == j {
 					continue
 				}
-				if rt(i, m)+rt(m, j)+2*rtt > pi-pt {
-					sum++
-					continue
-				}
-				sum += 1 - ok(pd(i, m), pd(m, j), pd(j, m), pd(m, i), stall(m, pi-pt-rtt), stall(j, pi-pt-rtt))
+				sum += 1 - ok(pd(i, m), pd(m, j), pd(j, m), pd(m, i), stall(m, pi-pt-rtt), stall(j, pi-pt-rtt), late(4, pi-pt-rt(i, m)-rt(m, j)))
 			}
 			indirect = math.Pow(sum/float64(n-2), float64(kk))
 		}
@@ -323,7 +350,7 @@ func (c *cluster) checkAccuracy(*dst.World) error {
 			}
 			continue
 		}
-		return fmt.Errorf("C8: %s declared %s dead at %v, healthy and reachable for the %v before, inside the accuracy envelope", d.suspecter, d.accused, d.at.Sub(c.start), d.window)
+		return fmt.Errorf("%s declared %s dead at %v, healthy and reachable for the %v before, inside the accuracy envelope", d.suspecter, d.accused, d.at.Sub(c.start), d.window)
 	}
 	return nil
 }
@@ -353,4 +380,26 @@ func (c *cluster) cutAny(n *node, from, to time.Time) bool {
 		}
 	}
 	return false
+}
+
+// suspectedAtEnd is the expected number of false suspicions in flight at
+// any moment of recovery: failed probes per second, over all pairs, times
+// the longest a suspicion lasts.
+func (c *cluster) suspectedAtEnd() float64 {
+	n := len(c.nodes)
+	if n < 2 {
+		return 0
+	}
+	conf := c.k.config(nil, "x", "10.0.0.1", 0)
+	m := c.model(true)
+	rate := 0.0 // failed probes per second
+	for _, i := range c.nodes {
+		for _, j := range c.nodes {
+			if i != j {
+				rate += m.pFail(i, j) / conf.ProbeInterval.Seconds() / float64(n-1)
+			}
+		}
+	}
+	last := c.minSuspicion() * time.Duration(max(1, conf.SuspicionMaxTimeoutMult))
+	return rate * last.Seconds()
 }

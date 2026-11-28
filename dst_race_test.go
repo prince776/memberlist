@@ -26,7 +26,7 @@ func TestMembersRace(t *testing.T) {
 	}
 	run := func(bugs string) string {
 		cmd := exec.Command("go", "test", "-race", "-tags", "dstbugs", "-count=1", "-run", "^TestMembersRaceChild$", ".")
-		cmd.Env = append(os.Environ(), "DST_RACE_CHILD=1", "DSTBUG="+bugs)
+		cmd.Env = append(append(os.Environ(), "DST_RACE_CHILD=1"), switchEnv(bugs)...)
 		out, _ := cmd.CombinedOutput()
 		return string(out)
 	}

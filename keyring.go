@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/prince776/go-dst-kit/dst"
+	"github.com/prince776/go-dst-kit/dstbugs"
 )
 
 type Keyring struct {
@@ -125,6 +126,9 @@ func (k *Keyring) RemoveKey(key []byte) error {
 
 	if bytes.Equal(key, k.keys[0]) {
 		return fmt.Errorf("removing the primary key is not allowed")
+	}
+	if dstbugs.Bug("keyring-keeps-removed") {
+		return nil // reports it removed, and keeps decrypting with it
 	}
 	for i, installedKey := range k.keys {
 		if bytes.Equal(key, installedKey) {

@@ -34,7 +34,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prince776/go-dst-kit/dst"
 	"github.com/prince776/go-dst-kit/dsttest"
 )
 
@@ -62,7 +61,7 @@ func combinedOpts() dsttest.Options {
 // combinedFixes are every candidate fix (DST.md 7, 18).
 var combinedFixes = []string{
 	"fix-random-seq", "fix-reliable-ack", "fix-s10-lock", "fix-node-state", "fix-merge-refusal",
-	"fix-fallback-deadline", "fix-join-after-leave", "fix-retry-self-inc", "fix-copy-nodes", "fix-user-msg-target",
+	"fix-fallback-deadline", "fix-join-after-leave", "fix-retry-self-inc", "fix-copy-nodes", "fix-user-msg-target", "fix-meta-fits-packet",
 }
 
 // combinedPlanted are the plants (manual.py; late-silent-suspicion is the
@@ -72,8 +71,8 @@ var combinedPlanted = []string{
 	"confirm-stops-timer", "pushpull-revives-dead", "late-silent-suspicion", "merge-ignores-dead-self",
 	"meta-truncated", "reclaim-ignores-state", "suspicion-early", "false-deaths", "join-on-suspect",
 	"merge-bumps-inc", "pushpull-no-userstate", "leave-stale-inc", "update-stale-inc",
-	"reliable-drops-tail", "ack-any-seq", "join-counts-failures", "merge-ignores-refusal",
-	"pushpull-handler-leaks", "fallback-never",
+	"reliable-acks-undelivered", "ack-any-seq", "join-counts-failures", "merge-ignores-refusal",
+	"pushpull-handler-leaks", "fallback-never", "alive-delegate-ignored", "keyring-keeps-removed",
 }
 
 // combinedReal are the real bugs whose fix makes a check strict: each runs
@@ -81,7 +80,7 @@ var combinedPlanted = []string{
 // check as strict as with the fix).
 var combinedReal = []string{
 	"fix-random-seq", "fix-node-state", "fix-merge-refusal", "fix-fallback-deadline",
-	"fix-join-after-leave", "fix-retry-self-inc", "fix-user-msg-target",
+	"fix-join-after-leave", "fix-retry-self-inc", "fix-user-msg-target", "fix-meta-fits-packet",
 }
 
 // combinedSwitches is a cell's DSTBUG: "none" is every fix; a plant is
@@ -126,8 +125,12 @@ func combinedSetup(o dsttest.Options) func(h *dsttest.Harness) {
 			spec.agentOff = true
 			h.Sometimes("scenario: no agent")
 		}
+		if combinedLarge > 0 && h.World().Rand().Stream("combined large").IntN(combinedLarge) == 0 {
+			spec.large = true // 16 to 32 nodes (A9): the hunt only
+			h.Sometimes("scenario: large")
+		}
 		c := newCluster(h, spec)
-		c.runFor = o.FaultPhase + o.RecoveryPhase
+		c.begin(o)
 		k := c.k
 		for _, m := range []struct {
 			on   bool
@@ -136,6 +139,9 @@ func combinedSetup(o dsttest.Options) func(h *dsttest.Harness) {
 			{k.pushPullOff, "config: push-pull off"}, {k.bigState, "config: big state"},
 			{k.slowDelegate > 0, "config: slow delegate"}, {k.probeRatio > 0, "config: ProbeTimeout ≥ ProbeInterval"},
 			{k.reclaim > 0, "config: DeadNodeReclaimTime"},
+			{k.tcpOnly, "config: TCP-only transport"}, {k.rejoin > 0, "config: periodic rejoin"},
+			{k.aliveGate, "config: alive gate"}, {k.joinStorm, "config: join storm"},
+			{k.keys == "rotate", "config: key rotation"}, {k.keys == "enable", "config: encryption enabled live"},
 		} {
 			if m.on {
 				h.Sometimes(m.name)
@@ -143,18 +149,31 @@ func combinedSetup(o dsttest.Options) func(h *dsttest.Harness) {
 		}
 		c.checkConvergence(h)
 		c.checkCompleteness(h, true)
-		h.Final("C14: reliable messages delivered", func(*dst.World) error { return c.checkDelivery(h) })
-		h.Final("C8: strict accuracy inside the envelope", c.checkAccuracy)
-		h.Final("C19: still converged at the end", c.checkStillConverged)
 		h.Expect("node joined at boot", "cluster converged", "user state converged", "probe completed", "message delivered", "node left and shut down",
 			"scenario: foreign nodes", "scenario: moving nodes", "scenario: plain", "scenario: join seeds", "scenario: no agent",
 			"config: push-pull off", "config: big state", "config: slow delegate", "config: ProbeTimeout ≥ ProbeInterval", "config: DeadNodeReclaimTime",
 			"mass restart", "machine lost for good", "machine crashed", "machine killed", "machine paused", "network partitioned",
 			"a slow machine stalled", "a node moved to another address", "a member refused a foreign join", "a TCP fallback ping started",
 			"a slow delegate call", "a lost machine detected by every process within D",
-			"seed inside the accuracy envelope")
+			"seed inside the accuracy envelope",
+			// Round 2 (DST.md 20).
+			"config: TCP-only transport", "config: periodic rejoin", "config: alive gate", "config: join storm",
+			"config: key rotation", "config: encryption enabled live", "key rollout: rotate done", "key rollout: enable done",
+			"the intruder was refused", "a join across the alive gate succeeded", "an AliveDelegate refused a node of the other datacenter",
+			"a periodic rejoin reached a seed", "a probe failed after its TCP fallback", "a message sent to a stale address",
+			"a node re-tagged after refuting", "push-pull handlers at one node reached 16")
+		if combinedLarge > 0 {
+			h.Expect("scenario: large")
+		}
 	}
 }
+
+// combinedLarge, when not 0, makes one seed in that many a large cluster
+// (16 to 32 nodes): the hunt's share (R1, A9). A large seed costs about
+// 20s of CPU, fifteen small ones; the plant cells keep small clusters.
+var combinedLarge = 0
+
+const combinedHuntLarge = 10
 
 var combinedCheck = regexp.MustCompile(`(?:check|invariant) "([^"]+)"`)
 var combinedC = regexp.MustCompile(`\b(C\d+|N\d+|S\d+)[:\s]`)
@@ -163,6 +182,9 @@ var combinedC = regexp.MustCompile(`\b(C\d+|N\d+|S\d+)[:\s]`)
 // the message, as a Final's name may cover several), else the start of
 // its error.
 func combinedWhy(err error) string {
+	if l := checkOf(err); l != "" {
+		return l
+	}
 	s := err.Error()
 	if m := combinedC.FindStringSubmatch(s); m != nil {
 		return m[1]
@@ -182,7 +204,7 @@ func TestDSTCombined(t *testing.T) {
 	if os.Getenv("DST_COMBINED") != "1" {
 		t.Skip("baseline v2: set DST_COMBINED=1")
 	}
-	defer func() { activeBug = "" }()
+	defer setSwitches("")()
 	out := os.Getenv("DST_COMBINED_OUT")
 	if out == "" {
 		out = "combined/swarm.tsv"
@@ -222,13 +244,16 @@ func TestDSTCombined(t *testing.T) {
 		if !want(cell) || done[cell] {
 			continue
 		}
-		activeBug = combinedSwitches(cell)
+		on := combinedSwitches(cell)
 		if v := os.Getenv("DST_COMBINED_EXTRA"); v != "" {
-			activeBug += "," + v // harness switches for a comparison
+			on += "," + v // harness switches for a comparison
 		}
+		setSwitches(on)
 		limit := combinedBugSeeds
+		combinedLarge = 0
 		if cell == "none" {
 			limit = combinedHuntSeeds
+			combinedLarge = combinedHuntLarge
 		}
 		if v, err := strconv.Atoi(os.Getenv("DST_COMBINED_SEEDS")); err == nil && v > 0 {
 			limit = v
@@ -237,6 +262,8 @@ func TestDSTCombined(t *testing.T) {
 		why := map[string]int{}
 		first, ran, failed, nondet := uint64(0), 0, 0, 0
 		cover := map[string]int{}
+		seedsWith := map[string]int{} // R9: how many seeds each marker happened in
+		peak := map[string]int64{}    // each progress quantity's highest value
 		never := map[string]bool{}
 		nostop := os.Getenv("DST_COMBINED_NOSTOP") != "" // run the whole budget
 		for ran < limit && (cell == "none" || nostop || failed < combinedEnoughFailures) {
@@ -249,6 +276,16 @@ func TestDSTCombined(t *testing.T) {
 			nondet += len(rep.Nondeterministic)
 			for k, n := range rep.Coverage {
 				cover[k] += n
+			}
+			for _, r := range rep.Results {
+				for k, n := range r.Coverage {
+					if n > 0 {
+						seedsWith[k]++
+					}
+				}
+			}
+			for k, v := range rep.Progress {
+				peak[k] = max(peak[k], v)
 			}
 			for _, n := range rep.NeverHappened {
 				never[n] = true
@@ -281,11 +318,25 @@ func TestDSTCombined(t *testing.T) {
 			}
 			sort.Strings(keys)
 			for _, k := range keys {
-				t.Logf("hunt coverage: %7d  %s", cover[k], k)
+				t.Logf("hunt coverage: %7d times in %4d of %d seeds  %s", cover[k], seedsWith[k], ran, k)
+			}
+			for k, v := range peak {
+				t.Logf("hunt progress: %s reached %d", k, v)
 			}
 			if len(nevers) > 0 {
 				t.Errorf("the hunt never reached: %v", nevers)
 			}
+		}
+		if cf, err := os.OpenFile(out+".coverage", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+			var keys []string
+			for k := range cover {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				fmt.Fprintf(cf, "%s\t%s\t%d\t%d\t%d\n", cell, k, seedsWith[k], ran, cover[k])
+			}
+			cf.Close()
 		}
 		line := fmt.Sprintf("%s\t%d\t%d\t%d\t%s\t%d\t%s\t%s", cell, ran, failed, first, strings.Join(caught, "; "), nondet, time.Since(start).Round(time.Second), strings.Join(nevers, "; "))
 		fmt.Fprintln(f, line)
@@ -295,13 +346,15 @@ func TestDSTCombined(t *testing.T) {
 
 // TestDSTCombinedSweep: the combined sweep with every fix on, as an
 // ordinary run (replay a seed with -dst.seed=N, -dst.v for its log;
-// DSTBUG overrides the switches).
+// DST_SWITCHES, fixes and bugs comma-separated, overrides the switches).
 func TestDSTCombinedSweep(t *testing.T) {
-	activeBug = strings.Join(combinedFixes, ",")
-	if v := os.Getenv("DSTBUG"); v != "" {
-		activeBug = v
+	on := strings.Join(combinedFixes, ",")
+	if v := os.Getenv("DST_SWITCHES"); v != "" {
+		on = v
 	}
-	defer func() { activeBug = "" }()
+	defer setSwitches(on)()
+	combinedLarge = combinedHuntLarge // the hunt's mix, so its seeds replay
+	defer func() { combinedLarge = 0 }()
 	o := combinedOpts()
 	dsttest.Run(t, o, combinedSetup(o))
 }

@@ -13,7 +13,6 @@ package memberlist
 import (
 	"log"
 	"net"
-	"os"
 	"testing"
 	"time"
 
@@ -44,9 +43,7 @@ func (d *msgSink) MergeRemoteState(buf []byte, _ bool) {}
 func TestReliableLostAfterStall(t *testing.T) {
 	type outcome struct{ nilErr, delivered int }
 	run := func(fix string) (o outcome, runs int) {
-		activeBug = fix
-		os.Setenv("DSTBUG", fix)
-		defer func() { activeBug = ""; os.Unsetenv("DSTBUG") }()
+		defer setSwitches(fix)()
 		rep := dsttest.Sweep(dsttest.Options{Seeds: 10, FaultPhase: 5 * time.Second, RecoveryPhase: time.Second, DeterminismChecks: -1, Parallel: 1}, func(h *dsttest.Harness) {
 			const tcpTimeout = 200 * time.Millisecond
 			conf := func(w *dst.World, name, ip string) *Config {

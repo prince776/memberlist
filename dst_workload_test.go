@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/prince776/go-dst-kit/dst"
+	"github.com/prince776/go-dst-kit/dstbugs"
 	"github.com/prince776/go-dst-kit/dsttest"
 )
 
@@ -108,7 +109,7 @@ func (d *delegate) merge(k string, v lww) {
 	d.clock = max(d.clock, v.clock)
 	c := d.a.c
 	if w, ok := c.writes[v.val]; !ok || w.key != k || w.clock != v.clock || w.origin != v.origin {
-		c.h.Failf("C11: %s (boot %d) received a write no one made: %s=%v", d.a.nd.name, d.a.boot, k, v)
+		c.failf(C11, "%s (boot %d) received a write no one made: %s=%v", d.a.nd.name, d.a.boot, k, v)
 		return
 	}
 	if old, ok := d.state[k]; !ok || v.newer(old) {
@@ -127,7 +128,7 @@ func (d *delegate) NotifyMsg(b []byte) {
 	case strings.HasPrefix(s, "M "):
 		d.a.c.delivered(d.a, s)
 	default:
-		d.a.c.h.Failf("C14: %s (boot %d) received a message no one sent: %q", d.a.nd.name, d.a.boot, s)
+		d.a.c.failf(C14, "%s (boot %d) received a message no one sent: %q", d.a.nd.name, d.a.boot, s)
 	}
 }
 
@@ -162,7 +163,7 @@ func (d *delegate) MergeRemoteState(buf []byte, join bool) {
 		}
 		k, v, ok := decodeWrite(line)
 		if !ok {
-			d.a.c.h.Failf("C11: %s (boot %d) got a garbled remote state line %q", d.a.nd.name, d.a.boot, line)
+			d.a.c.failf(C11, "%s (boot %d) got a garbled remote state line %q", d.a.nd.name, d.a.boot, line)
 			return
 		}
 		if old, had := d.state[k]; !had || v.newer(old) {
@@ -182,12 +183,12 @@ func (d *delegate) NotifyPingComplete(other *Node, rtt time.Duration, payload []
 		// process. Counted in the default build; with the candidate fix on
 		// (dstbugs), a failure.
 		c.h.Sometimes("S4: a probe completed by an ack from another node")
-		if bug("fix-random-seq") {
-			c.h.Failf("C15: %s (boot %d) completed a probe of %s with an ack from %s", d.a.nd.name, d.a.boot, other.Name, payload)
+		if dstbugs.Fix("fix-random-seq") {
+			c.failf(C15, "%s (boot %d) completed a probe of %s with an ack from %s", d.a.nd.name, d.a.boot, other.Name, payload)
 		}
 	}
 	if rtt < 0 {
-		c.h.Failf("C15: %s (boot %d) measured a negative RTT to %s: %v", d.a.nd.name, d.a.boot, other.Name, rtt)
+		c.failf(C15, "%s (boot %d) measured a negative RTT to %s: %v", d.a.nd.name, d.a.boot, other.Name, rtt)
 	}
 	c.h.Sometimes("probe completed")
 }
@@ -213,10 +214,10 @@ func (c *cluster) delivered(a *agent, s string) {
 	f := strings.Fields(s)
 	m, ok := c.msgs[s]
 	if !ok || len(f) != 3 {
-		c.h.Failf("C14: %s (boot %d) received a message no one sent: %q", a.nd.name, a.boot, s)
+		c.failf(C14, "%s (boot %d) received a message no one sent: %q", a.nd.name, a.boot, s)
 		return
 	}
-	if m.to != a.nd.name && slices.Contains(c.wasAt[m.to], a.nd.ip) && !(m.reliable && bug("fix-user-msg-target")) {
+	if m.to != a.nd.name && slices.Contains(c.wasAt[m.to], a.nd.ip) && !(m.reliable && dstbugs.Fix("fix-user-msg-target")) {
 		// N4 (DST.md 18): the sender held the target at an address it had
 		// left, now another node's; memberlist checks a ping's target
 		// name, not a user message's, so the other node gets it. Counted;
@@ -225,11 +226,11 @@ func (c *cluster) delivered(a *agent, s string) {
 		c.h.Sometimes("N4: a message delivered to the node now at the target's old address")
 		return
 	} else if m.to != a.nd.name {
-		c.h.Failf("C14: %s received %q, sent to %s", a.nd.name, s, m.to)
+		c.failf(C14, "%s received %q, sent to %s", a.nd.name, s, m.to)
 	}
 	m.got++
 	if m.reliable && m.got > 1 {
-		c.h.Failf("C14: %s received the reliable message %q %d times", a.nd.name, s, m.got)
+		c.failf(C14, "%s received the reliable message %q %d times", a.nd.name, s, m.got)
 	}
 	c.h.Sometimes("message delivered")
 }
@@ -250,7 +251,7 @@ func (c *cluster) actions(w *dst.World, a *agent, d *delegate) {
 		}
 		seq++
 		switch r := w.Rand().IntN(100); {
-		case r < 15 && c.fUpdate:
+		case r < 15 && c.fUpdate && !a.updating:
 			c.updateNode(w, a, d, seq, timeout)
 		case r < 50 && c.fWrites:
 			key := fmt.Sprintf("k%d", w.Rand().IntN(5))
@@ -274,6 +275,8 @@ func (c *cluster) updateNode(w *dst.World, a *agent, d *delegate, seq int, timeo
 	}
 	meta := a.meta(seq)
 	d.meta = meta
+	a.updating = true
+	defer func() { a.updating = false }()
 	start := w.Now()
 	c.pendingUpdates[a] = start
 	err := a.ml.UpdateNode(timeout)
@@ -282,13 +285,18 @@ func (c *cluster) updateNode(w *dst.World, a *agent, d *delegate, seq int, timeo
 	got := slices.Clone(a.ml.nodeMap[a.nd.name].Meta)
 	selfInc := a.ml.nodeMap[a.nd.name].Incarnation
 	a.ml.nodeLock.RUnlock()
-	if string(got) != string(meta) && !a.ml.hasLeft() && selfInc > a.drawn && !bug("fix-retry-self-inc") {
+	if err != nil && strings.Contains(err.Error(), "a gossip packet holds") {
+		// N6's candidate fix refused the update: nothing to apply.
+		c.h.Sometimes("N6: UpdateNode refused a meta no gossip packet holds")
+		return
+	}
+	if string(got) != string(meta) && !a.ml.hasLeft() && selfInc > a.drawn && !dstbugs.Fix("fix-retry-self-inc") {
 		// S2 (DST.md 7): a refutation took a higher incarnation between
 		// UpdateNode's taking its own and applying it, and aliveNode
 		// dropped the update. Counted; a failure with the candidate fix.
 		c.h.Sometimes("S2: an UpdateNode dropped, raced by a refutation")
 	} else if string(got) != string(meta) && !a.ml.hasLeft() {
-		c.h.Failf("C13: %s (boot %d): UpdateNode returned %v, and the local node's meta is %q, not %q", a.nd.name, a.boot, err, got, meta)
+		c.failf(C13, "%s (boot %d): UpdateNode returned %v, and the local node's meta is %q, not %q", a.nd.name, a.boot, err, got, meta)
 	}
 	if err == nil {
 		c.h.Sometimes("UpdateNode succeeded")
@@ -312,6 +320,18 @@ func (c *cluster) send(w *dst.World, a *agent, seq int) {
 		return
 	}
 	to := *members[w.Rand().IntN(len(members))]
+	if c.spec.moving && w.Rand().IntN(2) == 0 {
+		// R5 (N4's reach): a member the sender still holds at an address
+		// its node has left, when there is one.
+		stale := slices.DeleteFunc(slices.Clone(members), func(n *Node) bool {
+			nd := c.byName[n.Name]
+			return nd == nil || n.Addr.String() == nd.ip
+		})
+		if len(stale) > 0 {
+			to = *stale[w.Rand().IntN(len(stale))]
+			c.h.Sometimes("a message sent to a stale address")
+		}
+	}
 	reliable := w.Rand().IntN(2) == 0
 	msg := fmt.Sprintf("M %s.%d.%d %s", a.nd.name, a.boot, seq, to.Name)
 	m := &sent{to: to.Name, toBoot: c.byName[to.Name].boot, from: a.nd.name, reliable: reliable, at: w.Now()}
@@ -338,8 +358,8 @@ func (c *cluster) joinAfterLeave(a *agent) {
 		return
 	}
 	c.h.Sometimes("#217: Join after Leave returned nil")
-	if bug("fix-join-after-leave") {
-		c.h.Failf("C20: %s (boot %d): Join after Leave returned %d, %v", a.nd.name, a.boot, n, err)
+	if dstbugs.Fix("fix-join-after-leave") {
+		c.failf(C20, "%s (boot %d): Join after Leave returned %d, %v", a.nd.name, a.boot, n, err)
 	}
 }
 
@@ -371,11 +391,11 @@ func (c *cluster) leaveAndComeBack(w *dst.World, a *agent, timeout time.Duration
 	a.ml.nodeLock.RLock()
 	self := *a.ml.nodeMap[nd.name]
 	a.ml.nodeLock.RUnlock()
-	if self.State != StateLeft && self.Incarnation > a.drawn && a.drawn == inc && !bug("fix-retry-self-inc") {
+	if self.State != StateLeft && self.Incarnation > a.drawn && a.drawn == inc && !dstbugs.Fix("fix-retry-self-inc") {
 		// S3 (DST.md 7): likewise, a refutation dropped the leave.
 		c.h.Sometimes("S3: a Leave dropped, raced by a refutation")
 	} else if self.State != StateLeft {
-		c.h.Failf("C12: %s (boot %d): Leave returned %v, and the node holds itself %s at incarnation %d, not left (it was at %d)", nd.name, a.boot, err, self.State.metricsString(), self.Incarnation, inc)
+		c.failf(C12, "%s (boot %d): Leave returned %v, and the node holds itself %s at incarnation %d, not left (it was at %d)", nd.name, a.boot, err, self.State.metricsString(), self.Incarnation, inc)
 	}
 	if err == nil {
 		c.h.Sometimes("Leave succeeded")
@@ -388,4 +408,26 @@ func (c *cluster) leaveAndComeBack(w *dst.World, a *agent, timeout time.Duration
 	c.h.Sometimes("node left and shut down")
 	w.Sleep(time.Duration(float64(time.Duration(500+w.Rand().IntN(5000))*time.Millisecond) * c.k.scale))
 	c.run(w, nd)
+}
+
+// retag is the agent re-tagging after its node refutes an accusation
+// (round 2, R6), as an operator's tooling reacting to a flap might: an
+// UpdateNode at once, in half the refutations, while more of the same
+// burst's suspicions are arriving, which is where S2's race lives.
+func (c *cluster) retag(w *dst.World, a *agent, d *delegate) {
+	timeout := time.Duration(float64(5*time.Second) * c.k.scale)
+	seen, seq := 0, 1<<20 // its own seq range: metas stay distinct from actions'
+	for c.h.Phase() <= dsttest.Faulty && !a.ml.hasShutdown() {
+		w.Sleep(5 * time.Millisecond)
+		if a.refutations == seen || a.updating || a.ml.hasLeft() {
+			continue
+		}
+		seen = a.refutations
+		if w.Rand().IntN(2) == 0 {
+			continue
+		}
+		seq++
+		c.h.Sometimes("a node re-tagged after refuting")
+		c.updateNode(w, a, d, seq, timeout)
+	}
 }

@@ -11,7 +11,6 @@ package memberlist
 import (
 	"log"
 	"net"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -40,9 +39,7 @@ func (e chanEvents) NotifyUpdate(n *Node) { e.ch.Send(NodeEvent{NodeUpdate, n}) 
 //     notifying hook, past any check) starts A's Shutdown, waits until it
 //     has begun (or 200ms), then 50ms more, then delivers.
 func s10(t *testing.T, fix string, forced bool) (wedged, runs int) {
-	activeBug = fix
-	os.Setenv("DSTBUG", fix)
-	defer func() { activeBug = ""; os.Unsetenv("DSTBUG") }()
+	defer setSwitches(fix)()
 	rep := dsttest.Sweep(dsttest.Options{Seeds: 10, FaultPhase: 60 * time.Second, RecoveryPhase: time.Second, DeterminismChecks: -1, Parallel: 1, KeepGoing: true}, func(h *dsttest.Harness) {
 		conf := func(w *dst.World, name, ip string) *Config {
 			c := DefaultLocalConfig()

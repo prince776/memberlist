@@ -17,16 +17,21 @@ package memberlist
 //     after it is released, in order, under a lock of their own, so a
 //     blocked delegate can't hold the node lock.
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+
+	"github.com/prince776/go-dst-kit/dstbugs"
+)
 
 // notifyEvent delivers one event, with the node lock held.
 func (m *Memberlist) notifyEvent(t NodeEventType, n *Node) {
 	switch {
-	case bug("fix-s10-check") && m.hasShutdown():
+	case dstbugs.Fix("fix-s10-check") && m.hasShutdown():
 		return
-	case bug("fix-s10-lock") && m.closing:
+	case dstbugs.Fix("fix-s10-lock") && m.closing:
 		return
-	case bug("fix-s10-unlock"):
+	case dstbugs.Fix("fix-s10-unlock"):
 		node := *n
 		m.pendingEvents = append(m.pendingEvents, NodeEvent{Event: t, Node: &node})
 		return
@@ -38,7 +43,7 @@ func (m *Memberlist) notifyEvent(t NodeEventType, n *Node) {
 // flushEvents delivers the queued events (fix-s10-unlock), with the node
 // lock released.
 func (m *Memberlist) flushEvents() {
-	if !bug("fix-s10-unlock") {
+	if !dstbugs.Fix("fix-s10-unlock") {
 		return
 	}
 	m.eventLock.Lock()
@@ -76,4 +81,23 @@ func (m *Memberlist) selfIncAbove(inc uint32) bool {
 	defer m.nodeLock.RUnlock()
 	s, ok := m.nodeMap[m.config.Name]
 	return ok && s.Incarnation > inc
+}
+
+// aliveFitsPacket reports an error if a's alive message can't fit one
+// gossip packet (N6's candidate fix, fix-meta-fits-packet): the budget is
+// gossip's own, UDPBufferSize less the compound, label and encryption
+// overheads.
+func (m *Memberlist) aliveFitsPacket(a *alive) error {
+	buf, err := encode(aliveMsg, a, m.config.MsgpackUseNewTimeFormat)
+	if err != nil {
+		return err
+	}
+	avail := m.config.UDPBufferSize - compoundHeaderOverhead - labelOverhead(m.config.Label)
+	if m.config.EncryptionEnabled() {
+		avail -= encryptOverhead(m.encryptionVersion())
+	}
+	if buf.Len()+compoundOverhead > avail {
+		return fmt.Errorf("memberlist: node meta of %d bytes makes an alive message of %d bytes, over the %d a gossip packet holds (UDPBufferSize %d)", len(a.Meta), buf.Len(), avail-compoundOverhead, m.config.UDPBufferSize)
+	}
+	return nil
 }

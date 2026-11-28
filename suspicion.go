@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/prince776/go-dst-kit/dst"
+	"github.com/prince776/go-dst-kit/dstbugs"
 )
 
 // suspicion manages the suspect timer for a node and provides an interface
@@ -78,7 +79,7 @@ func newSuspicion(w *dst.World, from string, k int, min time.Duration, max time.
 	if k < 1 {
 		timeout = min
 	}
-	if bug("suspicion-early") {
+	if dstbugs.Bug("suspicion-early") {
 		timeout /= 2
 	}
 	s.timer = w.AfterFunc(timeout, s.timeoutFn)
@@ -131,7 +132,7 @@ func (s *suspicion) Confirm(from string) bool {
 	elapsed := s.w.Since(s.start)
 	remaining := remainingSuspicionTime(n, s.k, elapsed, s.min, s.max)
 	if s.timer.Stop() {
-		if bug("confirm-stops-timer") {
+		if dstbugs.Bug("confirm-stops-timer") {
 			return true
 		}
 		if remaining > 0 {

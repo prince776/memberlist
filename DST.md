@@ -9,8 +9,8 @@ replayable from its seed.
 Base: upstream `master` at `5cd2c4b0fb09caea5de03aae1adb9c36374ef3e0`
 (2026-10-12, "Bump actions/upload-artifact (#385)").
 
-Status (2026-11-28): **round 2's first round built** (section 18), before
-baseline v2, which waits for the machine. The first adoption concluded
+Status (2026-11-28): **round 2 built and paused before its full runs** (section 20);
+baseline v2 is section 19, round 1 section 18. The first adoption concluded
 as below; its phases ran in order, each reviewed:
 1. Migration (section 3): upstream's suite is identical before and after
    in Docker.
@@ -889,6 +889,49 @@ suspect b within 10s in 5 of 5 seeds; every fallback started with exactly
   own start. With it, the reproduction suspects b within 2s in 5 of 5
   seeds.
 
+### N6: UpdateNode waits for good on a meta no gossip packet holds
+
+*Found by baseline v2 (§19); built in round 2 (§20). The contract below
+is proposed by us.*
+
+**Summary.** `UpdateNode` queues the node's new alive message and waits
+for its broadcast to finish. Gossip fills each packet from
+UDPBufferSize, less the compound, label and encryption overheads, and
+`TransmitLimitedQueue.GetBroadcasts` skips a message larger than what is
+left. Nothing else ever sends it.
+- **The config:** meta near MetaMaxSize (512 bytes) makes an alive of
+  about 550 bytes, which a 512-byte UDPBufferSize can't hold. memberlist
+  accepts both settings, and says neither depends on the other.
+- **With timeout 0:** `UpdateNode` never returns. The goroutine that
+  called it is stuck until a later update or leave of the same node
+  invalidates the broadcast.
+- **With a timeout:** it returns "timeout waiting for update broadcast".
+  Only push-pull spreads the new meta, and with push-pull off nothing
+  does.
+
+**Contract.** None stated. Ours to propose: `UpdateNode` returns once
+its update is broadcast, or returns an error saying why it can't be.
+
+**Reproduction.** `TestUpdateNodeMetaTooLargeForPacket`
+(`prince776/memberlist@dst`, `dst_n6_test.go`). Two nodes run with
+UDPBufferSize 512, and b sets 500 bytes of meta and calls
+`UpdateNode(0)`. Upstream, it hasn't returned 15s later in 5 of 5 seeds.
+With 100 bytes of meta it returns nil (the test's check against
+vacuity). Randomized simulation hit it in 4 of 100 seeds of a cell, with
+big state and the 512-byte buffer drawn together.
+
+**Proposed fix (ours).** In `UpdateNode`, encode the alive, and return an
+error when it won't fit a gossip packet, using gossip's own budget:
+UDPBufferSize less the compound, label and encryption overheads. That is
+`fix-meta-fits-packet`. With it, the reproduction returns the error at
+once in 5 of 5 seeds.
+
+The alternative is to validate at Create that a MetaMaxSize alive fits
+UDPBufferSize. That would reject 512-byte buffers that work with small
+meta, so the check at `UpdateNode` is the narrower one. A third option
+is to keep the update and send it by push-pull only, which changes what
+"broadcast" means and needs maintainers' input.
+
 ### N3: GossipToTheDeadTime's "chance to refute" needs a queued dead message
 
 **Summary.** The doc says "GossipToTheDeadTime is the interval after which
@@ -1673,3 +1716,124 @@ seeds; one that holds a seed alive doesn't.
 separate runs, each under 15 minutes. The hunt takes 3–5 minutes; the
 cells about 12 on a free machine, and more with raft alongside. The
 plants' 100-seed budget stays, since "weak" is defined against it.
+
+## 20. Round 2, as built
+
+Approved after baseline v2: R1–R9 (from §19), with A8, A9, A11, A13 and
+A15 from §17. N6 is a finding (§11's draft). Also in this round, the port
+to go-dst-kit main (ea370c9): its `dstbugs` package, named checks, and
+`dsttest.Plants`.
+
+### What was built
+
+| Item | What | Check | Plant / proof |
+|---|---|---|---|
+| R1, A9 | **Large clusters:** `clusterSpec.large` draws 16–32 nodes; `TestDSTLarge`; a tenth of the hunt's seeds. At least a fifth of the default intervals for them | the marker "a stale death outlived a push-pull interval" (#311's symptom short of C18) | the existing plants, in the hunt's share |
+| R2 | **C14 strict under `fix-reliable-ack`:** with the fix, nil means the receiver acked after its delegate had the message, so a missing delivery fails whatever the path. S7's relaxation (clean paths only) is upstream's alone | C14 (Final) | `reliable-acks-undelivered`: acks, never delivers |
+| R3 | **C25:** a probe that failed directly and indirectly, having decided on a TCP fallback (TCP pings on, protocol ≥ 3), tried it before counting the failure. Hooks `fallbackWanted`, `fallbackDone` | C25 | `fallback-never` (was weak: its marker went away; now caught) |
+| R4 | **#259's reach:** join storms (a third of mass seeds: retry-join every TCPTimeout/2, delegates a quarter to a half of TCPTimeout slow); the push-pull handler high-water mark as a `Harness.Progress` quantity, and markers at 16, 32, 64 and 128 | C24, as built | the high-water mark, reported |
+| R5 | **N4's reach:** in moving seeds, half the sends go to a member the sender still holds at an address its node has left | N4, as built | counted misdeliveries |
+| R6 | **S2/S3's reach:** an agent re-tags (UpdateNode at once) after half its node's refutations | C13, as built | counted S2 hits |
+| R7 | S4 stays scripted-only | | |
+| R8 | **N6:** C13's watchdog counts an UpdateNode waiting on an alive no gossip packet holds (upstream); with `fix-meta-fits-packet` UpdateNode errors at once, and a wait fails | C13 | `TestUpdateNodeMetaTooLargeForPacket` (fails upstream, passes with the fix; hand-broken with `upstream-meta-fits-packet`) |
+| R9 | **Per-seed marker counts:** the hunt logs each marker's times and seeds; every cell appends `cell, marker, seeds, ran, times` to `<out>.coverage`; progress high-water marks logged | | |
+| A8 | **Key rollouts** (a quarter of seeds, `TestDSTKeys`): *rotate* where encryption is drawn on (Install, Use, Remove, live, node by node) and *enable* where off (Consul's procedure: three rolling restarts, verify flags off, outgoing on, incoming on). Then an **intruder** holding only k0 (or no key) joins every node, on and on | **C22:** no node holds the intruder | `keyring-keeps-removed` (RemoveKey reports success and keeps the key) |
+| A11 | **TCP-only transport** (`tcpTransport`, a sixth of seeds, `TestDSTTCPTransport`): each packet a dial, a write and a close, as dskit's TCPTransport; its 2s timeouts scaled. C8's model treats a packet as a reset-prone handshake and write | all, as built | the existing plants, in its share |
+| A13 | **AliveDelegate refusals** (half the foreign seeds): each side's AliveDelegate refuses the other's alives, with no MergeDelegate, as the docs say a MergeDelegate alone can't stop passive merging. Joins across succeed; the two stay apart | **C26:** a node never holds one its AliveDelegate refuses | `alive-delegate-ignored` |
+| A15 | **Periodic rejoin** (half the seeds): the join seeds every 5–20s scaled, alongside Serf's reconnect | C5, as built | |
+
+### The port to go-dst-kit main
+
+- **Switches:** `dstbugs.Bug` and `dstbugs.Fix` replace the fork's own
+  `bug()`; `dstbugs.go` and `dstbugs_on.go` are gone. Planted bugs and the
+  `upstream-`/`harness-` switches are in `$DSTBUG`, candidate fixes in
+  `$DSTFIX`. The fix names keep their `fix-` prefix, so this document's
+  names still match. `fixed(name)` is `Fix(name) && !Bug("upstream-…")`.
+  Tests set both with `setSwitches`; the combined sweep's override is now
+  `DST_SWITCHES`.
+- **Named checks:** every check that was an `h.Failf("Cn: …")` in a hook
+  or workload goroutine records its first violation (`cluster.failf`).
+  An `h.Always` per check, named "C1 an entry only moves forward" and so
+  on (`dst_names_test.go`), reports it at the next step. The Finals are
+  "C8 strict accuracy inside the envelope", "C14 reliable messages
+  delivered", "C18 no stale death at the end" and "C19 still converged at
+  the end". The end check, which was one Final returning C18 or C19, is
+  now two Finals over one diagnosis.
+- **The plant table is on `dsttest.Plants`:** a no-plant sweep that must
+  pass, then each plant with KeepGoing, so every failing seed is
+  classified and the counts are real. It runs in two groups: every fix
+  on, and the three plants that need `fix-reliable-ack` and
+  `fix-retry-self-inc` off. `TestDSTPlantReplay` replays one plant as an
+  ordinary run (`-dst.seed`, `-dst.v`).
+- **The migration is reproduced with main's dstmigrate:** main rewrites
+  `rand.Int64N` durations to `dst.N` and `net.Pipe` to `dst.NetPipe`, so
+  the regenerated `state.go`, `mock_transport.go` and four upstream test
+  files are taken as they come. `run.sh` reproduces the tree byte for
+  byte again.
+
+### Harness changes the new mix forced
+
+- **C8's model ignored the latency tail.** It took a probe as certain to
+  succeed when the p99 round trip fit its wait. Large seed 4 (29 nodes,
+  ProbeInterval 21ms < ProbeTimeout) failed C8: about 4e-4 of probes run
+  past their wait, a few times per recovery at that probe rate, and with
+  λ = 4 the refutation missed a node. The model now adds the chance that
+  k writes' latencies (MinLatency plus the capped exponential tail) exceed
+  the wait (direct: 2 writes; TCP fallback and indirect: 4). That seed is
+  now outside the envelope, as it should be.
+- **C19's second half** is no longer required when false suspicions are
+  expected in flight at the end: failed probes per second across all
+  pairs, times the longest suspicion, over 1e-3. No pair flaps, but the
+  cluster does.
+- **C5 with push-pull off** no longer requires every node to hold every
+  other at its latest incarnation. Without anti-entropy, an alive that
+  gossip's retransmit limit didn't carry stays missing (large seed 3:
+  20 nodes, retransmit 3). This is counted. Membership stays strict, and
+  a stale death is still C18.
+- **C5 and C11 undecided at the end:** when the run ends inside a check's
+  bound, the check goroutine returns, counted ("C11 undecided: its bound
+  outlasts the run"). It used to outlive the run and read as a stuck or
+  slow workload, which is what "slow workload" meant in §19's table.
+  Plants made it visible: the classification now requires every failing
+  seed to fail a named check.
+- **Large seeds' cost:** 32 nodes at a tenth of the default intervals
+  took 10M steps for 44s simulated. Their scale is now at least 0.2,
+  about 20s of CPU a seed, against about 1.3s for a small one.
+- **Plants that other checks also catch, in some seeds** (KeepGoing
+  showed these; the first failure alone had hidden them):
+  - `pushpull-skips-new`: also C18, C5's diagnosis;
+  - `merge-ignores-dead-self`: also C5, when a process started after
+    everyone held the node dead and never learned it at all;
+  - `false-deaths`: also the C18 end check;
+  - `merge-bumps-inc`: also C5.
+
+### Where it paused (2026-11-28)
+
+Round 2 was paused at the usage limit, before its full runs.
+- **Green:**
+  - the scripted tests, N6's included;
+  - `TestDSTTCPTransport` and `TestDSTKeys`, 20 seeds each;
+  - `TestDSTLarge`, 8 seeds, before the C19 end-check relaxation;
+  - the plant table on `dsttest.Plants`, except four rows. Those rows'
+    lists of checks were then widened (above) and haven't been rerun.
+- **Not run:** the plant table as it now stands (two runs, each under 15
+  min, via `DST_PLANTS`), and the cells.
+- **The hunt was stopped at 85 of 300 seeds:** with a tenth of its seeds
+  large, it ran past 15 minutes (a machine shared with another suite).
+  Its failures so far, unclassified:
+  - **Seed 20:** the 10M-step limit, at 55s simulated.
+  - **Seeds 51, 72 and 77 (C19, revival after every process detected the
+    loss):** all large clusters. In seed 51 (17 nodes, a mass restart
+    right after the detection), node17's new process got node15 alive in
+    a push-pull from node9 1.6s after the detection. The grace window
+    (TCPTimeout + λ·GossipInterval + the slowest link) has passed by
+    then. To check next: whether node9's own revival was excused by the
+    window and then passed on (a chain the window doesn't bound), or
+    whether this is #312 itself.
+  - **Seeds 62 and 85:** stuck workload goroutines, not yet looked at.
+- **Next:**
+  1. classify those six;
+  2. cap the hunt's large share by cost: about 20s of CPU per large seed
+     against 1.3s per small one;
+  3. the two plant runs and the cells;
+  4. the round-2 table and the rescore.

@@ -175,7 +175,7 @@ func (t *MockTransport) DialAddressTimeout(a Address, timeout time.Duration) (ne
 		return nil, err
 	}
 
-	p1, p2 := net.Pipe()
+	p1, p2 := dst.NetPipe(t.net.world())
 	dest.streamCh.Send(p1)
 	return p2, nil
 }

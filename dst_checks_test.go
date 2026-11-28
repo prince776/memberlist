@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/prince776/go-dst-kit/dst"
+	"github.com/prince776/go-dst-kit/dstbugs"
 	"github.com/prince776/go-dst-kit/dsttest"
 )
 
@@ -53,7 +54,15 @@ func (c *cluster) convergedGroup(up []*node) error {
 			got = append(got, name)
 			if s.State != StateAlive {
 				wrong = append(wrong, fmt.Sprintf("%s suspect", name))
-			} else if i, ok := inc[name]; ok && s.Incarnation != i {
+			} else if i, ok := inc[name]; ok && s.Incarnation < i && c.k.pushPullOff {
+				// Push-pull off: no anti-entropy, so an alive (a refutation,
+				// an update) that gossip's retransmit limit didn't carry to
+				// every node stays missing until the next (round 2, A9: a
+				// residue past ~16 nodes; the docs offer push-pull for
+				// convergence across larger clusters). Counted; membership
+				// stays strict, and a stale death is still C18.
+				c.h.Sometimes("C5 weakened: push-pull off, an alive's incarnation didn't reach every node")
+			} else if ok && s.Incarnation != i {
 				wrong = append(wrong, fmt.Sprintf("%s at incarnation %d, it says %d", name, s.Incarnation, i))
 			} else if ok && !bytes.Equal(s.Meta, meta[name]) {
 				// One incarnation, one alive message: the same meta.
@@ -118,6 +127,11 @@ func (c *cluster) checkConvergence(h *dsttest.Harness) {
 				c.checkStates(h, w, b)
 				return
 			}
+			if !w.Now().Before(c.start.Add(c.runFor - 50*time.Millisecond)) {
+				h.Logf("memberlist: C5 undecided: its bound %v outlasts the recovery phase: %v", b.converge, err)
+				h.Sometimes("C5 undecided: B outlasts the recovery phase")
+				return
+			}
 			if w.Since(start) > b.converge {
 				if c.spec.agentOff {
 					// D4: with no agent to reconnect, a side declared dead
@@ -155,16 +169,16 @@ func (c *cluster) checkConvergence(h *dsttest.Harness) {
 				}
 				c.logLinks()
 				if stale := c.staleDeath(); stale != "" {
-					h.Failf("C18: a stale death, %v after the faults stopped: %s (%v)", b.converge, stale, err)
+					c.failf(C18, "a stale death, %v after the faults stopped: %s (%v)", b.converge, stale, err)
 					return
 				}
-				h.Failf("C5: not converged %v after the faults stopped: %v", b.converge, err)
+				c.failf(C5, "not converged %v after the faults stopped: %v", b.converge, err)
 				return
 			}
 			for a, t := range c.pendingUpdates {
 				if !c.current(a) {
 					if d := c.diedAfter(a, t); d > b.converge {
-						h.Failf("C13: %s (boot %d): UpdateNode was blocked for %v before its process died", a.nd.name, a.boot, d)
+						c.failf(C13, "%s (boot %d): UpdateNode was blocked for %v before its process died", a.nd.name, a.boot, d)
 						return
 					}
 					if !c.c13Relaxed[a] {
@@ -173,11 +187,15 @@ func (c *cluster) checkConvergence(h *dsttest.Harness) {
 					}
 					continue
 				}
+				if w.Since(t) > b.converge && w.Since(start) > b.converge/2 && c.metaUnsendable(a) {
+					continue // N6, counted
+				}
 				if w.Since(t) > b.converge && w.Since(start) > b.converge/2 {
-					h.Failf("C13: %s (boot %d): UpdateNode has been blocked since %v", a.nd.name, a.boot, t)
+					c.failf(C13, "%s (boot %d): UpdateNode has been blocked since %v", a.nd.name, a.boot, t)
 					return
 				}
 			}
+			c.markStaleDeath()
 			w.Sleep(step)
 		}
 	})
@@ -267,37 +285,58 @@ func (c *cluster) checkRevival(k procKey, who string, s *nodeState, ok bool) {
 		if o := c.byName[k.observer]; o != nil {
 			grace += pausedFor(o.m.Pauses(), gone.Add(-conf.TCPTimeout), now)
 		}
-		if now.Sub(gone) <= grace && !bug("harness-no-c19-grace") {
+		if now.Sub(gone) <= grace && !dstbugs.Bug("harness-no-c19-grace") {
 			c.h.Sometimes("C19 not required: state sent before the detection arrived after it")
 			delete(c.notAlive, k)
 			return
 		}
-		c.h.Failf("C19: %s holds %s, lost for good and detected by every process, %s again at incarnation %d", who, k.subject, s.State.metricsString(), s.Incarnation)
+		c.failf(C19, "%s holds %s, lost for good and detected by every process, %s again at incarnation %d", who, k.subject, s.State.metricsString(), s.Incarnation)
 	}
 }
 
-// checkStillConverged is C19's second half: a cluster that converged in
+// endCheck is C19's second half: a cluster that converged in
 // the recovery phase (C5, strictly) is still converged when it ends;
 // nothing revives a gone process or kills a live one after that. Not
 // required where suspicions go on after the faults (C5's tiers).
-func (c *cluster) checkStillConverged(*dst.World) error {
+func (c *cluster) endCheck(k check) error {
+	if !c.endDone {
+		c.endDone = true
+		c.endWhich, c.endErr = c.stillConverged()
+	}
+	if c.endWhich == k {
+		return c.endErr
+	}
+	return nil
+}
+
+// stillConverged is C19's second half, diagnosed as C18 when a running
+// process holds a running node dead: which check fails, and why.
+func (c *cluster) stillConverged() (check, error) {
 	if !c.converged5 {
-		return nil
+		return nCheck, nil
 	}
 	err := c.converged()
 	if err == nil {
 		c.h.Sometimes("C19: still converged at the end")
-		return nil
+		return nCheck, nil
 	}
 	if why := c.flapping(); why != "" {
 		c.h.Sometimes("C19 not required: suspicions go on after the faults")
-		return nil
+		return nCheck, nil
+	}
+	if e := c.suspectedAtEnd(); e > 1e-3 {
+		// No pair flaps, but across the cluster false suspicions keep
+		// starting (round 2, A9: 29 nodes probing every 21ms, each probe
+		// in the latency tail past its wait 4e-4 of the time).
+		c.h.Logf("memberlist: C19 not required: %.3g false suspicions expected in flight at the end: %v", e, err)
+		c.h.Sometimes("C19 not required: false suspicions expected at the end")
+		return nCheck, nil
 	}
 	c.logLinks()
 	if stale := c.staleDeath(); stale != "" {
-		return fmt.Errorf("C18: a stale death at the end (converged %v after the faults stopped): %s (%v)", c.convergedIn, stale, err)
+		return C18, fmt.Errorf("a stale death at the end (converged %v after the faults stopped): %s (%v)", c.convergedIn, stale, err)
 	}
-	return fmt.Errorf("C19: converged %v after the faults stopped, and no longer at the end: %v", c.convergedIn, err)
+	return C19, fmt.Errorf("converged %v after the faults stopped, and no longer at the end: %v", c.convergedIn, err)
 }
 
 // rank orders states at one incarnation: an entry may only move up.
@@ -341,12 +380,24 @@ func (c *cluster) onChange(a *agent, m *Memberlist, name string) {
 		delete(c.last, k)
 		c.reaped[k] = true
 		if a.members[name] {
-			c.h.Failf("C9: %s reaped %s while its events say it is a member", who, name)
+			c.failf(C9, "%s reaped %s while its events say it is a member", who, name)
 		}
 		return
 	}
 	if name == a.nd.name {
 		c.maxInc[name] = max(c.maxInc[name], s.Incarnation)
+	}
+	if name == intruderName {
+		// C22 (DST.md 20, A8): the intruder holds only a key the cluster
+		// removed (or none, once encryption is on); a node that holds it
+		// decrypted, or accepted unencrypted, what it must refuse.
+		c.failf(C22, "%s holds the intruder (%s), whose traffic only a removed key (or none) protects", who, s.State.metricsString())
+	}
+	if o := c.byName[name]; c.k.aliveGate && o != nil && o.foreign != a.nd.foreign {
+		// C26 (DST.md 20, A13; C16's second half, for alives): a node
+		// whose AliveDelegate refuses the other datacenter's nodes never
+		// holds one, whatever path its alive took (gossip or push-pull).
+		c.failf(C26, "%s holds %s (%s), whose alive its AliveDelegate refuses", who, name, s.State.metricsString())
 	}
 	v := view{inc: s.Incarnation, state: s.State, addr: s.Addr.String()}
 	if nd := c.byName[name]; nd != nil && c.spec.moving {
@@ -362,7 +413,7 @@ func (c *cluster) onChange(a *agent, m *Memberlist, name string) {
 				// still requires one address at the end.
 				c.h.Sometimes("a dead name reclaimed by an alive from an address its node left")
 			} else {
-				c.h.Failf("C23: %s held %s at %s, where it runs, and now holds it alive at %s", who, name, nd.ip, v.addr)
+				c.failf(C23, "%s held %s at %s, where it runs, and now holds it alive at %s", who, name, nd.ip, v.addr)
 			}
 		}
 	}
@@ -374,7 +425,7 @@ func (c *cluster) onChange(a *agent, m *Memberlist, name string) {
 		// higher incarnation passes C1; from no new process it is a ghost.
 		// (At the same or a lower one, C1 reports it.)
 		if s.State == StateAlive && s.Incarnation > p.inc && c.byName[name] != nil && c.byName[name].boot <= p.leaver {
-			c.h.Failf("C10: %s held %s left (process %d left), and now holds it alive at incarnation %d with no new process of it (latest %d)", who, name, p.leaver, s.Incarnation, c.byName[name].boot)
+			c.failf(C10, "%s held %s left (process %d left), and now holds it alive at incarnation %d with no new process of it (latest %d)", who, name, p.leaver, s.Incarnation, c.byName[name].boot)
 		}
 		if s.State == StateAlive {
 			c.h.Sometimes("a left node came back as a new process")
@@ -391,22 +442,22 @@ func (c *cluster) onChange(a *agent, m *Memberlist, name string) {
 			c.h.Sometimes("a name reclaimed at a new address")
 		}
 		if !reclaimed && (v.inc < p.inc || v.inc == p.inc && (rank(v.state) < rank(p.state) || terminalSwap)) {
-			c.h.Failf("C1: %s holds %s %s at incarnation %d, after %s at %d", who, name, v.state.metricsString(), v.inc, p.state.metricsString(), p.inc)
+			c.failf(C1, "%s holds %s %s at incarnation %d, after %s at %d", who, name, v.state.metricsString(), v.inc, p.state.metricsString(), p.inc)
 		}
 	}
 	c.last[k] = v
 	if name == a.nd.name && s.State != StateAlive && !(m.hasLeft() && s.State == StateLeft) {
-		c.h.Failf("C2: %s holds itself %s at incarnation %d (left %v)", who, s.State.metricsString(), s.Incarnation, m.hasLeft())
+		c.failf(C2, "%s holds itself %s at incarnation %d (left %v)", who, s.State.metricsString(), s.Incarnation, m.hasLeft())
 	}
 	if s.State == StateLeft {
 		if inc, ok := c.leftAt[name]; !ok || s.Incarnation < inc {
-			c.h.Failf("C4: %s holds %s left at incarnation %d, but no process of %s left at or below it (leaves: %v)", who, name, s.Incarnation, name, c.leftAt)
+			c.failf(C4, "%s holds %s left at incarnation %d, but no process of %s left at or below it (leaves: %v)", who, name, s.Incarnation, name, c.leftAt)
 		}
 	}
 	// S10's fix-s10-lock delivers no event once Shutdown began: the map
 	// may move on without them then.
 	if member := !s.DeadOrLeft(); member != a.members[name] && !m.closing && !m.hasShutdown() {
-		c.h.Failf("C9: %s holds %s %s, but its events say member %v", who, name, s.State.metricsString(), a.members[name])
+		c.failf(C9, "%s holds %s %s, but its events say member %v", who, name, s.State.metricsString(), a.members[name])
 	}
 }
 
@@ -478,8 +529,14 @@ func (c *cluster) checkDelivery(h *dsttest.Harness) error {
 		fastLinks := fwd.Loss == 0 && back.Loss == 0 && fwd.Extra < conf.TCPTimeout/2 && back.Extra < conf.TCPTimeout/2
 		clean := sw.ResetProb == 0 && sw.HealResetProb == 0 && fastLinks && to.boot == m.toBoot &&
 			!overlaps(to.m.Downtime(), m.at, end) && !overlaps(h.Cut(from.ip, to.ip), m.at, end) && !overlaps(h.Cut(to.ip, from.ip), m.at, end)
+		if dstbugs.Fix("fix-reliable-ack") {
+			// S7's fix: nil means the receiver acked after its delegate
+			// had the message, so it was delivered, whatever the path
+			// (round 2, R2). The relaxation below is upstream's alone.
+			return fmt.Errorf("SendReliable %q returned nil with the receiver's ack, and %s never received it", k, m.to)
+		}
 		if clean {
-			return fmt.Errorf("C14: SendReliable %q returned nil, and %s never received it, though it stayed up and reachable", k, m.to)
+			return fmt.Errorf("SendReliable %q returned nil, and %s never received it, though it stayed up and reachable", k, m.to)
 		}
 		h.Logf("memberlist: S7: SendReliable %q (%s -> %s at %v) returned nil, never delivered; links +%v/+%v, loss %.2f/%.2f, TCP timeout %v", k, m.from, m.to, m.at.Sub(c.start), fwd.Extra, back.Extra, fwd.Loss, back.Loss, conf.TCPTimeout)
 		h.Sometimes("SendReliable returned nil but the message was lost")
@@ -518,16 +575,23 @@ func (c *cluster) checkStates(h *dsttest.Harness, w *dst.World, b bounds) {
 			h.Sometimes("user state converged")
 			break
 		}
+		if !w.Now().Before(c.start.Add(c.runFor - 50*time.Millisecond)) {
+			// The run ends inside C11's bound: undecided, counted (a check
+			// goroutine that outlived the run read as a stuck workload).
+			h.Logf("memberlist: C11 undecided: its bound %v outlasts the run: %v", limit, err)
+			h.Sometimes("C11 undecided: its bound outlasts the run")
+			return
+		}
 		if w.Since(start) > limit {
 			c.logLinks()
-			h.Failf("C11: user state not converged %v after membership did: %v", limit, err)
+			c.failf(C11, "user state not converged %v after membership did: %v", limit, err)
 			return
 		}
 		w.Sleep(10 * time.Millisecond)
 	}
 	for a, t := range c.pendingUpdates {
-		if c.current(a) && w.Since(t) > b.converge {
-			h.Failf("C13: %s (boot %d): UpdateNode has been blocked since %v", a.nd.name, a.boot, t)
+		if c.current(a) && w.Since(t) > b.converge && !c.metaUnsendable(a) {
+			c.failf(C13, "%s (boot %d): UpdateNode has been blocked since %v", a.nd.name, a.boot, t)
 		}
 	}
 }
@@ -717,4 +781,43 @@ func pausedFor(iv []dsttest.Interval, from, to time.Time) time.Duration {
 		}
 	}
 	return d
+}
+
+// metaUnsendable reports whether a's pending UpdateNode waits on an alive
+// message no gossip packet can hold (N6, DST.md 19): meta near
+// MetaMaxSize with a small UDPBufferSize. Upstream it then waits for good
+// (with no timeout): counted in the default build; with the candidate fix
+// UpdateNode errors at once, so a wait is a failure.
+func (c *cluster) metaUnsendable(a *agent) bool {
+	if dstbugs.Fix("fix-meta-fits-packet") || a.ml == nil {
+		return false
+	}
+	if a.ml.aliveFitsPacket(&alive{Incarnation: a.ml.incarnation.Load(), Node: a.nd.name, Addr: []byte{10, 0, 0, 1}, Port: dstPort, Meta: a.delegate.meta, Vsn: a.ml.config.BuildVsnArray()}) == nil {
+		return false
+	}
+	c.h.Sometimes("N6: an UpdateNode waits on an alive no gossip packet holds")
+	return true
+}
+
+// markStaleDeath counts #311's symptom short of C18 (round 2, R1): in
+// recovery, a running process has held another node dead, for longer than
+// a push-pull interval, while that node's current process ran the whole
+// time. Push-pull is what should have carried the refutation.
+func (c *cluster) markStaleDeath() {
+	pp := c.k.config(nil, "x", "10.0.0.1", 0).PushPullInterval
+	if pp == 0 {
+		return
+	}
+	now := c.h.World().Now()
+	for _, o := range c.running() {
+		for _, x := range c.running() {
+			if o == x || !c.together(o, x) {
+				continue
+			}
+			if st, ok := o.ml.nodeMap[x.name]; ok && st.State == StateDead && x.started.Before(st.StateChange) && now.Sub(st.StateChange) > pp {
+				c.h.Sometimes("a stale death outlived a push-pull interval")
+				return
+			}
+		}
+	}
 }

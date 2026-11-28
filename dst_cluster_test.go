@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/prince776/go-dst-kit/dst"
+	"github.com/prince776/go-dst-kit/dstbugs"
 	"github.com/prince776/go-dst-kit/dsttest"
 )
 
@@ -42,6 +43,14 @@ type clusterSpec struct {
 	// mass is the mass-restart class (#311; DST.md 17, A3): push-pull is
 	// off (PushPullInterval 0) in a quarter of its seeds.
 	mass bool
+	// large draws 16 to 32 nodes rather than 1 to 9 (DST.md 20, A9; #311
+	// and #259 need them): detection spreads out, dissemination leaves a
+	// residue, push-pull scales.
+	large bool
+	// tcpOnly forces the TCP-only transport (knobs.tcpOnly).
+	tcpOnly bool
+	// keys forces a key rollout (knobs.keys).
+	keys bool
 }
 
 // knobs is the cluster's configuration for one seed: what an operator
@@ -76,12 +85,35 @@ type knobs struct {
 	// limits: this exercises sizes and buffers, not transfer times.
 	bigState bool
 	reclaim  time.Duration // DeadNodeReclaimTime (clusterSpec.moving; else 0)
+	// aliveGate, in half the foreign seeds: each datacenter's nodes have an
+	// AliveDelegate refusing the other's nodes (by meta), and no
+	// MergeDelegate, as memberlist's docs say a MergeDelegate alone
+	// can't stop passive merging (DST.md 20, A13). Joins across succeed;
+	// the alives never get in.
+	aliveGate bool
+	// rejoin, when not 0 (half the seeds), is a periodic rejoin of the
+	// join seeds alongside Serf's reconnect, as dskit's rejoin interval
+	// and Alertmanager's reconnect do (DST.md 20, A15): 5 to 20s, scaled.
+	rejoin time.Duration
+	// keys is the seed's key rollout (dst_keys_test.go): "rotate" (with
+	// encryption on), "enable" (with it off), or "", in three quarters of
+	// the seeds (DST.md 20, A8).
+	keys string
+	// tcpOnly, in a sixth of the seeds (or clusterSpec.tcpOnly), runs
+	// every node on tcpTransport, packets as short TCP exchanges, with
+	// dskit's 2s dial timeout scaled (DST.md 20, A11).
+	tcpOnly bool
 	// slowDelegate, in a quarter of the seeds, bounds a random delay in
 	// each LocalState and MergeRemoteState call (up to a quarter of
 	// TCPTimeout): delegates that do real work, as Alertmanager's and
 	// dskit's do; the docs ask only NotifyMsg and GetBroadcasts not to
 	// block (DST.md 17, A14).
 	slowDelegate time.Duration
+	// joinStorm, in a third of the mass seeds (R4, #259): retry-join every
+	// half TCPTimeout rather than every 30s (dskit's join retries back off
+	// from 1s), and a slow delegate of a quarter to a half of TCPTimeout,
+	// so a mass restart's joins pile push-pull handlers up at the seeds.
+	joinStorm bool
 	// joinSeeds, when not 0, is how many nodes (the first ones, Consul's
 	// servers) every retry-join lists, rather than every node: as real
 	// deployments do, so a restarted node meets only those at once
@@ -97,7 +129,7 @@ type knobs struct {
 }
 
 func (k knobs) String() string {
-	return fmt.Sprintf("rtt p99 %v, probe ratio %.2f, push-pull off %v, join seeds %d, big state %v, reclaim %v, slow delegate %v, ", k.rtt99, k.probeRatio, k.pushPullOff, k.joinSeeds, k.bigState, k.reclaim, k.slowDelegate) + fmt.Sprintf("%s x%.2f, suspicion mult %d max x%d, awareness %d, indirect %d, tcp pings off %v, retransmit %d, gossip nodes %d, protocol %v, compression %v, encryption %v, label %q, handoff %d, udp buffer %d, names are IPs %v, reconnect %v",
+	return fmt.Sprintf("rtt p99 %v, probe ratio %.2f, push-pull off %v, join seeds %d, big state %v, reclaim %v, slow delegate %v, alive gate %v, rejoin %v, tcp only %v, keys %q, join storm %v, ", k.rtt99, k.probeRatio, k.pushPullOff, k.joinSeeds, k.bigState, k.reclaim, k.slowDelegate, k.aliveGate, k.rejoin, k.tcpOnly, k.keys, k.joinStorm) + fmt.Sprintf("%s x%.2f, suspicion mult %d max x%d, awareness %d, indirect %d, tcp pings off %v, retransmit %d, gossip nodes %d, protocol %v, compression %v, encryption %v, label %q, handoff %d, udp buffer %d, names are IPs %v, reconnect %v",
 		k.base, k.scale, k.suspicionMult, k.suspicionMaxTimeoutMult, k.awarenessMax, k.indirectChecks, k.tcpPingsOff, k.retransmitMult, k.gossipNodes,
 		k.protocol, k.compression, k.encryption, k.label, k.handoffDepth, k.udpBuffer, k.namesAreIPs, k.reconnect)
 }
@@ -141,6 +173,12 @@ func drawKnobs(h *dsttest.Harness, spec clusterSpec, n int) knobs {
 	if spec.maxScale > 0 && k.scale > spec.maxScale {
 		k.scale = spec.maxScale
 	}
+	if spec.large {
+		// 32 nodes at a tenth of the default intervals probe every 10ms
+		// each: 10 million steps in 44s simulated (round 2, A9). A fifth
+		// keeps a large seed under a minute.
+		k.scale = max(k.scale, 0.2)
+	}
 	sw := h.Swarm()
 	k.rtt99 = 2 * (sw.MinLatency + time.Duration(4.6*float64(sw.MeanLatency)))
 	// Serf's ReconnectInterval is 30s; drawn around it, scaled like the rest.
@@ -157,6 +195,24 @@ func drawKnobs(h *dsttest.Harness, spec clusterSpec, n int) knobs {
 	k.bigState = h.World().Rand().Stream("memberlist big state").IntN(4) == 0
 	if rs := h.World().Rand().Stream("memberlist slow delegate"); rs.IntN(4) == 0 {
 		k.slowDelegate = time.Duration(rs.Float64() * float64(k.config(nil, "x", "10.0.0.1", 0).TCPTimeout) / 4)
+	}
+	if h.World().Rand().Stream("memberlist keys").IntN(4) == 0 || spec.keys {
+		k.keys = "enable"
+		if k.encryption {
+			k.keys = "rotate"
+		}
+	}
+	k.tcpOnly = spec.tcpOnly || h.World().Rand().Stream("memberlist tcp only").IntN(6) == 0
+	if rj := h.World().Rand().Stream("memberlist rejoin"); rj.IntN(2) == 0 {
+		k.rejoin = time.Duration(float64(time.Duration(5+rj.IntN(16))*time.Second) * k.scale)
+	}
+	if spec.foreign && h.World().Rand().Stream("memberlist alive gate").IntN(2) == 0 {
+		k.aliveGate = true
+	}
+	if spec.mass && h.World().Rand().Stream("memberlist join storm").IntN(3) == 0 {
+		k.joinStorm = true
+		tcp := k.config(nil, "x", "10.0.0.1", 0).TCPTimeout
+		k.slowDelegate = max(k.slowDelegate, tcp/4+time.Duration(h.World().Rand().Stream("memberlist join storm").Float64()*float64(tcp/4)))
 	}
 	if spec.moving {
 		k.namesAreIPs = false // a name outlives its address
@@ -241,11 +297,15 @@ type node struct {
 
 // cluster is one seed's simulated cluster.
 type cluster struct {
-	h      *dsttest.Harness
-	spec   clusterSpec
-	k      knobs
-	nodes  []*node
-	byName map[string]*node
+	viol     [nCheck]error // each check's first violation (failf)
+	endDone  bool
+	endWhich check // which end check fails (endCheck), nCheck for none
+	endErr   error
+	h        *dsttest.Harness
+	spec     clusterSpec
+	k        knobs
+	nodes    []*node
+	byName   map[string]*node
 
 	convergedIn time.Duration // C5: how long after the faults stopped
 	converged5  bool          // C5 held, strictly, in the recovery phase
@@ -273,11 +333,15 @@ type cluster struct {
 	msgs           map[string]*sent            // C14: every message sent
 	pendingUpdates map[*agent]time.Time        // C13: UpdateNode calls in progress
 
-	declared   []declaration     // C8: every suspicion that timed out
-	maxInc     map[string]uint32 // C10: the highest incarnation any process of a node held for itself
-	c13Relaxed map[*agent]bool   // UpdateNode calls of dead processes counted
-	start      time.Time         // the run's start (true time)
-	runFor     time.Duration     // fault and recovery phases (C8's envelope)
+	declared     []declaration     // C8: every suspicion that timed out
+	maxInc       map[string]uint32 // C10: the highest incarnation any process of a node held for itself
+	c13Relaxed   map[*agent]bool   // UpdateNode calls of dead processes counted
+	start        time.Time         // the run's start (true time)
+	runFor       time.Duration     // fault and recovery phases (C8's envelope)
+	faultFor     time.Duration     // the fault phase (the key rollout fits in it)
+	keyStage     int               // the key rollout's stage (dst_keys_test.go)
+	keysDone     bool              // every running process at its last stage
+	pushPullPeak int               // the most push-pull handlers one process has run at once (R4)
 
 	fUpdate, fWrites, fMessages, fLeave bool // workload features
 }
@@ -290,6 +354,9 @@ func newCluster(h *dsttest.Harness, spec clusterSpec) *cluster {
 	if n == 0 {
 		n = 1 + h.World().Rand().Stream("memberlist size").IntN(9)
 	}
+	if spec.large {
+		n = 16 + h.World().Rand().Stream("memberlist size large").IntN(17)
+	}
 	foreign := 0
 	if spec.foreign {
 		foreign = 1 + h.World().Rand().Stream("memberlist foreign").IntN(2)
@@ -298,6 +365,8 @@ func newCluster(h *dsttest.Harness, spec clusterSpec) *cluster {
 		leaves: map[string]map[uint32][]int{}, writes: map[string]write{}, msgs: map[string]*sent{}, pendingUpdates: map[*agent]time.Time{}, start: h.World().Now(), maxInc: map[string]uint32{}, c13Relaxed: map[*agent]bool{},
 		lostAt: map[string]time.Time{}, gone: map[string]time.Time{}, notAlive: map[procKey]bool{}, notAliveEarly: map[procKey]bool{}, reaped: map[procKey]bool{}, tenant: map[*dsttest.Machine]*node{}, wasAt: map[string][]string{}}
 	c.fUpdate, c.fWrites, c.fMessages, c.fLeave = h.Feature("meta updates"), h.Feature("user writes"), h.Feature("messages"), h.Feature("leaves")
+	c.registerChecks(h)
+	h.Progress("push-pull handlers at one node", func() int64 { return int64(c.pushPullPeak) })
 	h.Logf("memberlist: %d nodes (%d foreign), %v", n, foreign, c.k)
 	if probe := c.k.config(nil, "x", "10.0.0.1", 0); probe.ProbeTimeout == c.k.rtt99 {
 		h.Sometimes("probe timeout raised to the network's p99 RTT")
@@ -425,7 +494,10 @@ func (c *cluster) memberAddrs() []string {
 // split reports whether the foreign nodes stay a cluster of their own:
 // with #132's fix strict (DST.md 17, A1). Upstream, a refused joiner gets
 // the cluster's state anyway and gossips its way in, so there is one.
-func (c *cluster) split() bool { return c.spec.foreign && bug("fix-merge-refusal") }
+// With an AliveDelegate in each (aliveGate), they stay apart upstream too.
+func (c *cluster) split() bool {
+	return c.spec.foreign && (dstbugs.Fix("fix-merge-refusal") || c.k.aliveGate)
+}
 
 // together reports whether a and b must converge into one cluster.
 func (c *cluster) together(a, b *node) bool { return !c.split() || a.foreign == b.foreign }
@@ -461,6 +533,21 @@ func (r refuser) NotifyMerge(peers []*Node) error {
 	return nil
 }
 
+// gate is a node's AliveDelegate under aliveGate: it refuses an alive of
+// the other datacenter (by meta).
+type gate struct {
+	c       *cluster
+	foreign bool
+}
+
+func (g gate) NotifyAlive(p *Node) error {
+	if strings.HasPrefix(string(p.Meta), foreignMeta) != g.foreign {
+		g.c.h.Sometimes("an AliveDelegate refused a node of the other datacenter")
+		return fmt.Errorf("%s is of another datacenter", p.Name)
+	}
+	return nil
+}
+
 // conflicts is the moving class's ConflictDelegate: it counts them.
 type conflicts struct{ c *cluster }
 
@@ -476,14 +563,26 @@ func (c *cluster) run(w *dst.World, nd *node) {
 	nd.boot++
 	nd.ml, nd.shut, nd.started = nil, false, c.h.World().Now()
 	c.h.Logf("memberlist: %s process %d starts", nd.name, nd.boot)
-	a := &agent{c: c, nd: nd, boot: nd.boot, failed: map[string]string{}, members: map[string]bool{}}
+	a := &agent{c: c, nd: nd, boot: nd.boot, failed: map[string]string{}, members: map[string]bool{}, wanted: map[string]int{}, fallbacks: map[string]int{}}
 	nd.agent = a
 	conf := c.k.config(w, nd.name, nd.ip, nd.i)
+	c.keyConfig(conf, c.keyStage)
+	a.keyStage = c.keyStage
 	conf.Events = a
 	d := newDelegate(a)
 	d.w = w
 	conf.Delegate, conf.Ping = d, d
-	if c.spec.foreign && !nd.foreign {
+	if c.k.tcpOnly {
+		t, err := newTCPTransport(w, nd.ip, dstPort, c.k.packetTimeout())
+		if err != nil {
+			c.h.Failf("%s: tcp transport: %v", nd.name, err)
+			return
+		}
+		conf.Transport = t
+	}
+	if c.k.aliveGate {
+		conf.Alive = gate{c, nd.foreign}
+	} else if c.spec.foreign && !nd.foreign {
 		conf.Merge = refuser{c}
 	}
 	if c.spec.moving {
@@ -494,9 +593,32 @@ func (c *cluster) run(w *dst.World, nd *node) {
 		declared: func(m *Memberlist, name string, inc uint32, conf, k int, elapsed, min, max time.Duration) {
 			c.onDeclared(a, name, inc, conf, k, elapsed, min, max)
 		},
-		fallback: func(m *Memberlist, target string, deadline time.Time) { c.onFallback(a, m, target, deadline) },
+		fallback: func(m *Memberlist, target string, deadline time.Time) {
+			a.fallbacks[target]++
+			c.onFallback(a, m, target, deadline)
+		},
+		fallbackWanted: func(m *Memberlist, target string) { a.wanted[target]++ },
+		fallbackDone: func(m *Memberlist, target string) {
+			// C25 (round 2, R3): a probe that failed directly and
+			// indirectly, having decided on a TCP fallback, tried it before
+			// counting the failure.
+			c.h.Sometimes("a probe failed after its TCP fallback")
+			if a.fallbacks[target] < a.wanted[target] {
+				c.failf(C25, "%s (boot %d) failed a probe of %s without trying its TCP fallback (%d tried, %d decided)", nd.name, a.boot, target, a.fallbacks[target], a.wanted[target])
+			}
+			a.fallbacks[target], a.wanted[target] = 0, 0
+		},
 		pushPull: func(m *Memberlist, delta int, refused bool) {
 			a.pushPulls += delta
+			if a.pushPulls > c.pushPullPeak {
+				// R4 (#259): how near a node comes to maxPushPullRequests.
+				c.pushPullPeak = a.pushPulls
+				for _, lvl := range []int{16, 32, 64, maxPushPullRequests} {
+					if a.pushPulls == lvl {
+						c.h.Sometimes(fmt.Sprintf("push-pull handlers at one node reached %d", lvl))
+					}
+				}
+			}
 			if !refused {
 				return
 			}
@@ -504,7 +626,7 @@ func (c *cluster) run(w *dst.World, nd *node) {
 			// when maxPushPullRequests handlers already run.
 			c.h.Sometimes("a push-pull refused as too many")
 			if a.pushPulls < maxPushPullRequests {
-				c.h.Failf("C24: %s (boot %d) refused a push-pull as too many, with %d handlers running", nd.name, a.boot, a.pushPulls)
+				c.failf(C24, "%s (boot %d) refused a push-pull as too many, with %d handlers running", nd.name, a.boot, a.pushPulls)
 			}
 		},
 		selfRace: func(m *Memberlist, op string) {
@@ -519,8 +641,9 @@ func (c *cluster) run(w *dst.World, nd *node) {
 		refuted: func(m *Memberlist, accused, inc uint32) {
 			// C3: a refutation beats the accusation.
 			c.h.Sometimes("a node refuted an accusation")
+			a.refutations++
 			if inc <= accused {
-				c.h.Failf("C3: %s (boot %d) refuted an accusation at incarnation %d with %d", nd.name, a.boot, accused, inc)
+				c.failf(C3, "%s (boot %d) refuted an accusation at incarnation %d with %d", nd.name, a.boot, accused, inc)
 			}
 		},
 	}
@@ -530,8 +653,12 @@ func (c *cluster) run(w *dst.World, nd *node) {
 		return
 	}
 	a.ml, nd.ml = ml, ml
+	c.applyKeys(w, a)
 	c.agent(w, a)
 	w.GoNamed("actions", func() { c.actions(w, a, d) })
+	if c.fUpdate {
+		w.GoNamed("retag", func() { c.retag(w, a, d) })
+	}
 }
 
 // onEvent is C9 as events arrive: per process, Join and Leave alternate
@@ -549,11 +676,11 @@ func (c *cluster) onEvent(a *agent, t NodeEventType, n *Node) {
 	member := a.members[n.Name]
 	switch {
 	case t == NodeJoin && member:
-		c.h.Failf("C9: %s (boot %d) got NotifyJoin for %s, already a member", a.nd.name, a.boot, n.Name)
+		c.failf(C9, "%s (boot %d) got NotifyJoin for %s, already a member", a.nd.name, a.boot, n.Name)
 	case t == NodeLeave && !member:
-		c.h.Failf("C9: %s (boot %d) got NotifyLeave for %s, not a member", a.nd.name, a.boot, n.Name)
+		c.failf(C9, "%s (boot %d) got NotifyLeave for %s, not a member", a.nd.name, a.boot, n.Name)
 	case t == NodeUpdate && !member:
-		c.h.Failf("C9: %s (boot %d) got NotifyUpdate for %s, not a member", a.nd.name, a.boot, n.Name)
+		c.failf(C9, "%s (boot %d) got NotifyUpdate for %s, not a member", a.nd.name, a.boot, n.Name)
 	}
 	switch t {
 	case NodeJoin:
@@ -591,8 +718,8 @@ func (c *cluster) onFallback(a *agent, m *Memberlist, target string, deadline ti
 		c.h.Sometimes("N5: a TCP fallback dialed with no timeout")
 		a.unbounded = true
 	}
-	if bug("fix-fallback-deadline") {
-		c.h.Failf("C17: %s (boot %d): the TCP fallback ping of %s started with %v left, under ProbeInterval %v", a.nd.name, a.boot, target, left, pi)
+	if dstbugs.Fix("fix-fallback-deadline") {
+		c.failf(C17, "%s (boot %d): the TCP fallback ping of %s started with %v left, under ProbeInterval %v", a.nd.name, a.boot, target, left, pi)
 	}
 }
 
@@ -609,8 +736,8 @@ func (c *cluster) checkNodeState(a *agent, what string, n *Node) {
 		return
 	}
 	c.h.Sometimes("S1: a Node handed out with another state than the node map's")
-	if bug("fix-node-state") {
-		c.h.Failf("C21: %s (boot %d): %s for %s says %s, the node map %s", a.nd.name, a.boot, what, n.Name, n.State.metricsString(), s.State.metricsString())
+	if dstbugs.Fix("fix-node-state") {
+		c.failf(C21, "%s (boot %d): %s for %s says %s, the node map %s", a.nd.name, a.boot, what, n.Name, n.State.metricsString(), s.State.metricsString())
 	}
 }
 
@@ -634,4 +761,17 @@ func (c *cluster) leaver(name string, inc uint32) int {
 		}
 	}
 	return best
+}
+
+// packetTimeout is tcpTransport's dial and write timeout: dskit's 2s
+// default, scaled, and at least five p99 round trips.
+func (k knobs) packetTimeout() time.Duration {
+	return max(time.Duration(float64(2*time.Second)*k.scale), 5*k.rtt99)
+}
+
+// begin sets the run's phases from o and starts what is timed by them
+// (the key rollout).
+func (c *cluster) begin(o dsttest.Options) {
+	c.runFor, c.faultFor = o.FaultPhase+o.RecoveryPhase, o.FaultPhase
+	c.startKeys(c.h)
 }

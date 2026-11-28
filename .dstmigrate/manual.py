@@ -367,21 +367,21 @@ for f in ['integ_test.go', 'state_test.go']:
         sys.exit(f"manual.py: {f}: no ChannelEventDelegate sites")
     open(f, 'w').write(t)
 
-# ---- planted bugs for the checks (DST.md 6): bug(name) is false unless
+# ---- planted bugs for the checks (DST.md 6): dstbugs.Bug(name) is false unless
 # built with -tags dstbugs and named in $DSTBUG (dstbugs.go, dstbugs_on.go).
 edit('state.go',
     # C1: an alive at the same incarnation overrides suspect or dead.
     ('if a.Incarnation <= state.Incarnation && !isLocalNode && !updatesNode {',
-     'if (a.Incarnation < state.Incarnation || a.Incarnation == state.Incarnation && !bug("alive-equal-inc")) && !isLocalNode && !updatesNode {'),
+     'if (a.Incarnation < state.Incarnation || a.Incarnation == state.Incarnation && !dstbugs.Bug("alive-equal-inc")) && !isLocalNode && !updatesNode {'),
     # C2: a suspicion of the local node marks it suspect instead of refuting.
     ('''	if state.Name == m.config.Name {
-		m.refute(state, s.Incarnation)''', '''	if state.Name == m.config.Name && !bug("suspect-self") {
+		m.refute(state, s.Incarnation)''', '''	if state.Name == m.config.Name && !dstbugs.Bug("suspect-self") {
 		m.refute(state, s.Incarnation)'''),
     # C3: the refutation reuses the accused incarnation (which others
     # ignore); the hook reports every refutation.
     ('''	me.Incarnation = inc
 
-	// Decrease our health because we are being asked to refute a problem.''', '''	if bug("refute-no-bump") {
+	// Decrease our health because we are being asked to refute a problem.''', '''	if dstbugs.Bug("refute-no-bump") {
 		inc = accusedInc
 	}
 	me.Incarnation = inc
@@ -393,7 +393,7 @@ edit('state.go',
     ('''		case StateAlive:
 			a := alive{
 				Incarnation: r.Incarnation,''', '''		case StateAlive:
-			if _, known := m.nodeMap[r.Name]; bug("pushpull-skips-new") && !known {
+			if _, known := m.nodeMap[r.Name]; dstbugs.Bug("pushpull-skips-new") && !known {
 				continue
 			}
 			a := alive{
@@ -401,17 +401,17 @@ edit('state.go',
     # C10: a push-pull merge relays an alive one incarnation newer than it
     # is: a forged refutation, which overrides even a left node.
     ('''			a := alive{
-				Incarnation: r.Incarnation,''', '''			if bug("merge-bumps-inc") && r.Name != m.config.Name {
+				Incarnation: r.Incarnation,''', '''			if dstbugs.Bug("merge-bumps-inc") && r.Name != m.config.Name {
 				r.Incarnation++
 			}
 			a := alive{
 				Incarnation: r.Incarnation,'''),
     # C9: NotifyJoin also fires when a suspect node is alive again.
-    ('''		if oldState == StateDead || oldState == StateLeft {''', '''		if oldState == StateDead || oldState == StateLeft || bug("join-on-suspect") && oldState == StateSuspect {'''),
+    ('''		if oldState == StateDead || oldState == StateLeft {''', '''		if oldState == StateDead || oldState == StateLeft || dstbugs.Bug("join-on-suspect") && oldState == StateSuspect {'''),
     # C4: a remote Dead is merged as Left.
     ('''	for _, r := range remote {
 		switch r.State {''', '''	for _, r := range remote {
-		if bug("dead-as-left") && r.State == StateDead {
+		if dstbugs.Bug("dead-as-left") && r.State == StateDead {
 			r.State = StateLeft
 		}
 		switch r.State {'''),
@@ -455,12 +455,12 @@ edit('state.go',
 edit('net.go',
 
     # C11: the remote user state is dropped from every push-pull.
-    ('''	return header.Join, remoteNodes, userBuf, nil''', '''	if bug("pushpull-no-userstate") {
+    ('''	return header.Join, remoteNodes, userBuf, nil''', '''	if dstbugs.Bug("pushpull-no-userstate") {
 		userBuf = nil
 	}
 	return header.Join, remoteNodes, userBuf, nil'''),
     # C14: SendReliable loses the message's last byte.
-    ('''	return m.rawSendMsgStream(conn, bufConn.Bytes(), m.config.Label)''', '''	if bug("reliable-drops-tail") {
+    ('''	return m.rawSendMsgStream(conn, bufConn.Bytes(), m.config.Label)''', '''	if dstbugs.Bug("reliable-drops-tail") {
 		bufConn.Truncate(bufConn.Len() - 1)
 	}
 	return m.rawSendMsgStream(conn, bufConn.Bytes(), m.config.Label)'''),
@@ -469,13 +469,13 @@ edit('memberlist.go',
     # C12: Leave's dead message carries an incarnation older than the
     # node's, so deadNode drops it (as a refutation racing Leave would).
     ('''		incarnation := state.Incarnation''', '''		incarnation := state.Incarnation
-		if bug("leave-stale-inc") {
+		if dstbugs.Bug("leave-stale-inc") {
 			incarnation--
 		}'''),
     # C13: UpdateNode's alive is older than the node's (as a refutation
     # racing UpdateNode would make it), so aliveNode drops it.
     ('''	notifyCh := dst.MakeChan[struct{}](m.world(), 0)
-	m.aliveNode(&a, notifyCh, true)''', '''	if bug("update-stale-inc") {
+	m.aliveNode(&a, notifyCh, true)''', '''	if dstbugs.Bug("update-stale-inc") {
 		a.Incarnation = 0
 	}
 	notifyCh := dst.MakeChan[struct{}](m.world(), 0)
@@ -484,7 +484,7 @@ edit('memberlist.go',
 edit('state.go',
     # C15: an ack completes the probe before its own.
     ('''	ah, ok := m.ackHandlers[ack.SeqNo]
-	delete(m.ackHandlers, ack.SeqNo)''', '''	if _, prev := m.ackHandlers[ack.SeqNo-1]; bug("ack-any-seq") && prev {
+	delete(m.ackHandlers, ack.SeqNo)''', '''	if _, prev := m.ackHandlers[ack.SeqNo-1]; dstbugs.Bug("ack-any-seq") && prev {
 		ack.SeqNo--
 	}
 	ah, ok := m.ackHandlers[ack.SeqNo]
@@ -515,7 +515,7 @@ edit('state.go',
 # ---- planted bugs for C7 and C8 ----
 edit('suspicion.go',
     # C7: a suspicion times out at half its timeout.
-    ('''	s.timer = w.AfterFunc(timeout, s.timeoutFn)''', '''	if bug("suspicion-early") {
+    ('''	s.timer = w.AfterFunc(timeout, s.timeoutFn)''', '''	if dstbugs.Bug("suspicion-early") {
 		timeout /= 2
 	}
 	s.timer = w.AfterFunc(timeout, s.timeoutFn)'''),
@@ -524,12 +524,12 @@ edit('state.go',
     # C8: one in twenty probes that got their ack suspect the node anyway,
     # and a suspicion's timer, firing after the node refuted it, declares
     # it dead all the same (at its new incarnation).
-    ('''		timeout := ok && state.State == StateSuspect && state.StateChange.Equal(changeTime)''', '''		timeout := ok && (state.State == StateSuspect && state.StateChange.Equal(changeTime) || bug("false-deaths") && state.State == StateAlive)'''),
+    ('''		timeout := ok && state.State == StateSuspect && state.StateChange.Equal(changeTime)''', '''		timeout := ok && (state.State == StateSuspect && state.StateChange.Equal(changeTime) || dstbugs.Bug("false-deaths") && state.State == StateAlive)'''),
     ('''		case 1:
 			v := sel5v1
 			if v.Complete {''', '''		case 1:
 			v := sel5v1
-			if v.Complete && bug("false-deaths") && m.world().Rand().IntN(20) == 0 {
+			if v.Complete && dstbugs.Bug("false-deaths") && m.world().Rand().IntN(20) == 0 {
 				s := suspect{Incarnation: node.Incarnation, Node: node.Name, From: m.config.Name}
 				m.suspectNode(&s)
 				return
@@ -543,7 +543,7 @@ edit('suspicion.go',
     # so a suspicion with a confirmation never times out.
     ('''	if s.timer.Stop() {
 		if remaining > 0 {''', '''	if s.timer.Stop() {
-		if bug("confirm-stops-timer") {
+		if dstbugs.Bug("confirm-stops-timer") {
 			return true
 		}
 		if remaining > 0 {'''),
@@ -574,7 +574,7 @@ edit('net.go',
     # Candidate fix for S7: the receiver acknowledges a user message once
     # it has handed it to the delegate, and SendReliable waits for that.
     ('''	return m.rawSendMsgStream(conn, bufConn.Bytes(), m.config.Label)
-}''', '''	if err := m.rawSendMsgStream(conn, bufConn.Bytes(), m.config.Label); err != nil || !bug("fix-reliable-ack") {
+}''', '''	if err := m.rawSendMsgStream(conn, bufConn.Bytes(), m.config.Label); err != nil || !dstbugs.Fix("fix-reliable-ack") {
 		return err
 	}
 	_ = conn.SetDeadline(m.world().Now().Add(m.config.TCPTimeout))
@@ -587,7 +587,7 @@ edit('net.go',
 			m.logger.Printf("[ERR] memberlist: Failed to receive user message: %s %s", err, LogConn(conn))
 		}''', '''		if err := m.readUserMsg(bufConn, dec); err != nil {
 			m.logger.Printf("[ERR] memberlist: Failed to receive user message: %s %s", err, LogConn(conn))
-		} else if bug("fix-reliable-ack") {
+		} else if dstbugs.Fix("fix-reliable-ack") {
 			_, _ = conn.Write([]byte{1})
 		}'''),
 )
@@ -604,7 +604,7 @@ edit('memberlist.go',
 	eventLock     dst.Mutex
 '''),
     ('''	// Now tear down everything else.
-	m.shutdown.Store(1)''', '''	if bug("fix-s10-lock") {
+	m.shutdown.Store(1)''', '''	if dstbugs.Fix("fix-s10-lock") {
 		m.nodeLock.Lock()
 		m.closing = true
 		m.nodeLock.Unlock()
@@ -759,7 +759,7 @@ edit('memberlist.go',
 				continue
 			}
 			numSuccess++''', '''				m.logger.Printf("[DEBUG] memberlist: %v", err)
-				if bug("join-counts-failures") {
+				if dstbugs.Bug("join-counts-failures") {
 					numSuccess++
 				}
 				continue
@@ -774,7 +774,7 @@ edit('net.go',
 				return
 			}''', '''			if err := m.notifyMerge(remoteNodes); err != nil {
 				m.logger.Printf("[ERR] memberlist: Refused push/pull merge: %s %s", err, LogConn(conn))
-				if bug("merge-ignores-refusal") {
+				if dstbugs.Bug("merge-ignores-refusal") {
 					m.mergeState(remoteNodes)
 				}
 				return
@@ -787,7 +787,7 @@ edit('state.go',
 			defer fallbackCh.Close()
 			didContact, err := m.sendPingAndWaitForAck(node.FullAddress(), ping, deadline)''', '''		m.world().Go(func() {
 			defer fallbackCh.Close()
-			if bug("fallback-never") {
+			if dstbugs.Bug("fallback-never") {
 				return
 			}
 			deadline := deadline
@@ -810,11 +810,11 @@ edit('memberlist.go',
 
 # ---- S2/S3 (round 2 A6): a refutation racing UpdateNode or Leave ----
 edit('memberlist.go',
-    ('''	if bug("update-stale-inc") {
+    ('''	if dstbugs.Bug("update-stale-inc") {
 		a.Incarnation = 0
 	}
 	notifyCh := dst.MakeChan[struct{}](m.world(), 0)
-	m.aliveNode(&a, notifyCh, true)''', '''	if bug("update-stale-inc") {
+	m.aliveNode(&a, notifyCh, true)''', '''	if dstbugs.Bug("update-stale-inc") {
 		a.Incarnation = 0
 	}
 	notifyCh := dst.MakeChan[struct{}](m.world(), 0)
@@ -853,7 +853,7 @@ edit('memberlist.go',
 edit('net.go',
     ('''		localNodes[idx].State = n.State
 ''', '''		localNodes[idx].State = n.State
-		if bug("pushpull-revives-dead") && n.State == StateDead {
+		if dstbugs.Bug("pushpull-revives-dead") && n.State == StateDead {
 			localNodes[idx].State = StateAlive
 		}
 '''),
@@ -861,13 +861,13 @@ edit('net.go',
 
 # plant for C18 (round 2 A3, #311): push-pull's news of our own death is ignored
 edit('state.go',
-    ('''		if bug("dead-as-left") && r.State == StateDead {
+    ('''		if dstbugs.Bug("dead-as-left") && r.State == StateDead {
 			r.State = StateLeft
 		}
-		switch r.State {''', '''		if bug("dead-as-left") && r.State == StateDead {
+		switch r.State {''', '''		if dstbugs.Bug("dead-as-left") && r.State == StateDead {
 			r.State = StateLeft
 		}
-		if bug("merge-ignores-dead-self") && r.Name == m.config.Name && r.State != StateAlive {
+		if dstbugs.Bug("merge-ignores-dead-self") && r.Name == m.config.Name && r.State != StateAlive {
 			continue // never refuted: a stale death of ours stays
 		}
 		switch r.State {'''),
@@ -882,14 +882,14 @@ edit('state.go',
 		state.Meta = a.Meta''', '''		// Update the state and incarnation number
 		state.Incarnation = a.Incarnation
 		state.Meta = a.Meta
-		if bug("meta-truncated") && !isLocalNode && len(state.Meta) > 256 {
+		if dstbugs.Bug("meta-truncated") && !isLocalNode && len(state.Meta) > 256 {
 			state.Meta = state.Meta[:256]
 		}'''),
 )
 
 # plant for C23 (round 2 A12): an address change accepted whatever the state
 edit('state.go',
-    ('''			if state.State == StateLeft || (state.State == StateDead && canReclaim) {''', '''			if state.State == StateLeft || (state.State == StateDead && canReclaim) || bug("reclaim-ignores-state") && a.Incarnation >= state.Incarnation {'''),
+    ('''			if state.State == StateLeft || (state.State == StateDead && canReclaim) {''', '''			if state.State == StateLeft || (state.State == StateDead && canReclaim) || dstbugs.Bug("reclaim-ignores-state") && a.Incarnation >= state.Incarnation {'''),
 )
 
 # ---- round 2 A14: push-pull handlers counted (hook), and a planted leak ----
@@ -904,7 +904,7 @@ edit('net.go',
 		}''', '''		numConcurrent := m.pushPullReq.Add(1)
 		m.dstPushPull(1, false)
 		defer m.dstPushPull(-1, false)
-		if !bug("pushpull-handler-leaks") {
+		if !dstbugs.Bug("pushpull-handler-leaks") {
 			defer m.pushPullReq.Add(^uint32(0))
 		}
 
@@ -960,3 +960,87 @@ edit('net.go',
 		return fmt.Errorf("user message for unexpected node %s", header.Node)
 	}'''),
 )
+
+# ---- N6 (DST.md 19): UpdateNode errors on a meta whose alive can't fit a packet (fix-meta-fits-packet) ----
+edit('memberlist.go',
+    ('''	notifyCh := dst.MakeChan[struct{}](m.world(), 0)
+	m.dstSelfRace("update")''', '''	if fixed("fix-meta-fits-packet") {
+		// N6's candidate fix: gossip skips a message larger than a packet,
+		// so such an update would never be broadcast; say so now.
+		if err := m.aliveFitsPacket(&a); err != nil {
+			return err
+		}
+	}
+	notifyCh := dst.MakeChan[struct{}](m.world(), 0)
+	m.dstSelfRace("update")'''),
+)
+
+# plant for C14 under S7's fix (round 2 R2): the message acked, never delivered
+edit('net.go',
+    ('''	case userMsg:
+		if err := m.readUserMsg(bufConn, dec); err != nil {''', '''	case userMsg:
+		if dstbugs.Bug("reliable-acks-undelivered") && dstbugs.Fix("fix-reliable-ack") {
+			_, _ = conn.Write([]byte{1}) // acked, but never read or delivered
+			return
+		}
+		if err := m.readUserMsg(bufConn, dec); err != nil {'''),
+)
+
+# ---- round 2 R3: hooks for C25 (a failed probe tries its TCP fallback) ----
+edit('state.go',
+    ('''	if (!disableTcpPings) && (node.PMax >= 3) {
+		m.world().Go(func() {
+			defer fallbackCh.Close()''', '''	if (!disableTcpPings) && (node.PMax >= 3) {
+		m.dstFallbackWanted(node.Name)
+		m.world().Go(func() {
+			defer fallbackCh.Close()'''),
+    ('''	for didContact := range fallbackCh.All() {
+		if didContact {
+			m.logger.Printf("[WARN] memberlist: Was able to connect to %s over TCP but UDP probes failed, network may be misconfigured", node.Name)
+			return
+		}
+	}''', '''	for didContact := range fallbackCh.All() {
+		if didContact {
+			m.logger.Printf("[WARN] memberlist: Was able to connect to %s over TCP but UDP probes failed, network may be misconfigured", node.Name)
+			return
+		}
+	}
+	m.dstFallbackDone(node.Name)'''),
+)
+
+# ---- round 2 A13: plant alive-delegate-ignored ----
+edit('state.go',
+    ('''		if err := m.config.Alive.NotifyAlive(node); err != nil {
+			m.logger.Printf''', '''		if err := m.config.Alive.NotifyAlive(node); err != nil && !dstbugs.Bug("alive-delegate-ignored") {
+			m.logger.Printf'''),
+)
+
+# ---- dstbugs (round 2): the switches are go-dst-kit's dstbugs.Bug and
+# dstbugs.Fix; each library file that switches imports it ----
+import glob
+for f in sorted(glob.glob('*.go')):
+    s = open(f).read()
+    imp = '\t"github.com/prince776/go-dst-kit/dstbugs"\n'
+    if 'dstbugs.' not in s or imp in s:
+        continue
+    d = '\t"github.com/prince776/go-dst-kit/dst"\n'
+    if d in s:
+        s = s.replace(d, d + imp, 1)
+    else:
+        s = s.replace('import (\n', 'import (\n' + imp, 1)
+    open(f, 'w').write(s)
+
+# ---- round 2 A8: plant keyring-keeps-removed ----
+edit('keyring.go',
+    ('''	if bytes.Equal(key, k.keys[0]) {
+		return fmt.Errorf("removing the primary key is not allowed")
+	}
+	for i, installedKey := range k.keys {''', '''	if bytes.Equal(key, k.keys[0]) {
+		return fmt.Errorf("removing the primary key is not allowed")
+	}
+	if dstbugs.Bug("keyring-keeps-removed") {
+		return nil // reports it removed, and keeps decrypting with it
+	}
+	for i, installedKey := range k.keys {'''),
+)
+edit('keyring.go', ('\t"github.com/prince776/go-dst-kit/dst"\n', '\t"github.com/prince776/go-dst-kit/dst"\n\t"github.com/prince776/go-dst-kit/dstbugs"\n'))

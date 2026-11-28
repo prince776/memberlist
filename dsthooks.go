@@ -3,6 +3,8 @@ package memberlist
 import (
 	"strings"
 	"time"
+
+	"github.com/prince776/go-dst-kit/dstbugs"
 )
 
 // dstHooks are the deterministic simulation tests' window into memberlist
@@ -34,6 +36,12 @@ type dstHooks struct {
 	// pushPull runs as an incoming push-pull's handler starts (delta 1)
 	// and returns (-1), and when it refuses one as too many (refused).
 	pushPull func(m *Memberlist, delta int, refused bool)
+	// fallbackWanted runs when a probe of target decides on a TCP
+	// fallback (TCP pings on, the target at protocol 3 or more), and
+	// fallbackDone when that probe has failed everything and is about to
+	// count it a failure, the fallback's goroutine done.
+	fallbackWanted func(m *Memberlist, target string)
+	fallbackDone   func(m *Memberlist, target string)
 }
 
 func (m *Memberlist) dstChanged(name string) {
@@ -84,11 +92,23 @@ func (m *Memberlist) dstPushPull(delta int, refused bool) {
 	}
 }
 
+func (m *Memberlist) dstFallbackWanted(target string) {
+	if h := m.config.dstHooks; h != nil && h.fallbackWanted != nil {
+		h.fallbackWanted(m, target)
+	}
+}
+
+func (m *Memberlist) dstFallbackDone(target string) {
+	if h := m.config.dstHooks; h != nil && h.fallbackDone != nil {
+		h.fallbackDone(m, target)
+	}
+}
+
 // fixed reports whether the candidate fix name ("fix-...") is on and not
 // overridden by its "upstream-..." switch, which keeps upstream's
 // behaviour while the checks stay as strict as with the fix: a check that
 // only the fix satisfies is shown to fail on upstream that way
 // (dst_bugs_test.go).
 func fixed(name string) bool {
-	return bug(name) && !bug("upstream-"+strings.TrimPrefix(name, "fix-"))
+	return dstbugs.Fix(name) && !dstbugs.Bug("upstream-"+strings.TrimPrefix(name, "fix-"))
 }

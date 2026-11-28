@@ -559,7 +559,7 @@ func TestTCPPushPull(t *testing.T) {
 	})
 
 	addr := net.JoinHostPort(m.config.BindAddr, strconv.Itoa(m.config.BindPort))
-	conn, err := net.Dial("tcp", addr)
+	conn, err := theRealWorld().Net().Dial("tcp", addr)
 	if err != nil {
 		t.Fatalf("unexpected err %s", err)
 	}
@@ -1036,7 +1036,7 @@ func listenUDP(t *testing.T) *net.UDPConn {
 	var udp *net.UDPConn
 	for port := 60000; port < 61000; port++ {
 		udpAddr := fmt.Sprintf("127.0.0.1:%d", port)
-		udpLn, err := net.ListenPacket("udp", udpAddr)
+		udpLn, err := theRealWorld().Net().ListenPacket("udp", udpAddr)
 		if err == nil {
 			udp = udpLn.(*net.UDPConn)
 			break

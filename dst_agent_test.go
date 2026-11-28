@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/prince776/go-dst-kit/dst"
+	"github.com/prince776/go-dst-kit/dstbugs"
 )
 
 // agent is one process's agent state, written from memberlist's callbacks
@@ -45,6 +46,11 @@ type agent struct {
 	unbounded bool // N5: a TCP fallback of this process dialed with no timeout
 
 	changes int // node map changes of this process so far (onChange)
+
+	wanted, fallbacks map[string]int // C25: TCP fallbacks decided and tried, per target, this probe
+	keyStage          int            // the key rollout's stage this process is at (dst_keys_test.go)
+	refutations       int            // refutations so far (the refuted hook)
+	updating          bool           // an UpdateNode of the workload's is in flight
 }
 
 // NotifyJoin, NotifyLeave and NotifyUpdate are its EventDelegate.
@@ -81,8 +87,11 @@ func (a *agent) meta(seq int) []byte {
 // foreign node also tries the members at each round: they refuse it.
 func (c *cluster) agent(w *dst.World, a *agent) {
 	retry := time.Duration(float64(30*time.Second) * c.k.scale)
+	if c.k.joinStorm {
+		retry = c.k.config(nil, "x", "10.0.0.1", 0).TCPTimeout / 2
+	}
 	others := c.addrs(a.nd)
-	if bug("late-silent-suspicion") && a.nd.i == 0 {
+	if dstbugs.Bug("late-silent-suspicion") && a.nd.i == 0 {
 		// A planted bug for C19's second half, in the harness: just before
 		// the recovery phase ends, the first node silently holds another
 		// dead (no broadcast, no hook), too late for push-pull to correct.
@@ -104,7 +113,14 @@ func (c *cluster) agent(w *dst.World, a *agent) {
 	w.GoNamed("retry-join", func() {
 		for (len(others) > 0 || a.nd.foreign) && !a.ml.hasShutdown() {
 			joined := false
-			if a.nd.foreign {
+			if a.nd.foreign && c.k.aliveGate {
+				// No MergeDelegate: the join across succeeds, and each
+				// side's AliveDelegate keeps the other out (C26).
+				if n, _ := a.ml.Join(c.memberAddrs()); n > 0 {
+					c.h.Sometimes("a join across the alive gate succeeded")
+				}
+				joined = len(others) == 0
+			} else if a.nd.foreign {
 				joined = c.joinRefused(a)
 				if len(others) == 0 && c.split() {
 					joined = true // no cluster of its own to join
@@ -124,12 +140,25 @@ func (c *cluster) agent(w *dst.World, a *agent) {
 		if c.spec.agentOff {
 			return
 		}
+		if c.k.rejoin > 0 && len(others) > 0 {
+			w.GoNamed("rejoin", func() {
+				for {
+					w.Sleep(c.k.rejoin)
+					if a.ml.hasShutdown() {
+						return
+					}
+					if n, _ := a.ml.Join(others); n > 0 {
+						c.h.Sometimes("a periodic rejoin reached a seed")
+					}
+				}
+			})
+		}
 		for !a.ml.hasShutdown() {
 			w.Sleep(c.k.reconnect)
 			if a.ml.hasShutdown() {
 				return
 			}
-			if c.k.joinSeeds > 0 && len(others) > 0 && !c.knowsASeed(a) && !bug("harness-no-seed-rejoin") {
+			if c.k.joinSeeds > 0 && len(others) > 0 && !c.knowsASeed(a) && !dstbugs.Bug("harness-no-seed-rejoin") {
 				// With join seeds, and no seed alive in its view: every
 				// peer it knew left (and came back as new processes that
 				// don't know it), so it and whoever is with it are cut off
@@ -170,8 +199,8 @@ func (c *cluster) joinRefused(a *agent) bool {
 		return false
 	}
 	c.h.Sometimes("#132: a join refused by every member returned nil")
-	if bug("fix-merge-refusal") {
-		c.h.Failf("C16: %s (boot %d): Join of the members, each of which refuses it, returned %d, %v", a.nd.name, a.boot, n, err)
+	if dstbugs.Fix("fix-merge-refusal") {
+		c.failf(C16, "%s (boot %d): Join of the members, each of which refuses it, returned %d, %v", a.nd.name, a.boot, n, err)
 	}
 	return true
 }

@@ -11,18 +11,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/prince776/go-dst-kit/dst"
 	"github.com/prince776/go-dst-kit/dsttest"
 )
 
-// TestDSTChecksCatchBugs: with each planted bug switched on, the sweep
-// fails, and the first failure is the check meant for that bug.
-// Fails if: a planted bug goes uncaught in its seeds, or is caught by
-// another check first (the correct build passes the same sweeps, in
-// dst_test.go).
-// fixes are the candidate fixes for confirmed upstream bugs (DST.md 7).
-const fixes = "fix-random-seq,fix-node-state,fix-merge-refusal,fix-fallback-deadline,fix-join-after-leave"
-
+// TestDSTChecksCatchBugs (dsttest.Plants): with no plant the quick tier
+// passes; with each planted bug on, the sweep fails, and every failing
+// seed fails one of the checks named for that bug (KeepGoing: each seed
+// classified, so the counts are real).
+// Fails if: a planted bug goes uncaught in its seeds, a failing seed is
+// caught by another check, a plant's switch is never reached, or the
+// correct build fails.
 func TestDSTChecksCatchBugs(t *testing.T) {
 	foreign := quick
 	foreign.foreign = true
@@ -32,75 +30,122 @@ func TestDSTChecksCatchBugs(t *testing.T) {
 	moving := quick
 	moving.moving = true
 	movingFaults := dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true}
+	keys := quick
+	keys.keys = true
 	everything := dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true, Pause: true, Gray: true}
-	for _, c := range []struct {
-		bug, check string
-		faults     dsttest.Faults
-		spec       clusterSpec
-		seeds      int // 0: the quick tier's
-	}{
-		{"alive-equal-inc", "C1:", everything, quick, 0},
-		{"suspect-self", "C2:", everything, quick, 0},
-		{"refute-no-bump", "C3:", everything, quick, 0},
-		{"pushpull-skips-new", "C5:", everything, quick, 0},
-		{"dead-as-left", "C4:", everything, quick, 0},
-		{"confirm-stops-timer", "C6:", dsttest.Faults{Loss: true}, quick, 0},
-		{"pushpull-revives-dead", "C19:", dsttest.Faults{Loss: true}, quick, 0},
-		{"late-silent-suspicion", "C19:", dsttest.Faults{}, quick, 0},
-		// Stale deaths are rare in the quick tier: more seeds.
-		{"merge-ignores-dead-self", "C18:", massFaults, mass, 100},
-		{"meta-truncated", "C5:", dsttest.Faults{Crash: true, Kill: true}, quick, 0},
-		{"reclaim-ignores-state", "C23:", movingFaults, moving, 0},
-		{"suspicion-early", "C7:", everything, quick, 0},
-		// Its false deaths go on in recovery too, so C19 (still converged
-		// at the end) catches some seeds first.
-		{"false-deaths", "C8:|C19:", dsttest.Faults{Network: true}, quick, 0},
-		{"join-on-suspect", "C9:", everything, quick, 0},
-		{"merge-bumps-inc", "C10:", everything, quick, 0},
-		{"pushpull-no-userstate", "C11:", everything, quick, 0},
-		{"leave-stale-inc", "C12:", everything, quick, 0},
-		{"update-stale-inc", "C13:", everything, quick, 0},
-		{"reliable-drops-tail", "C14:", everything, quick, 0},
-		{"ack-any-seq", "C15:", everything, quick, 0},
+	type row struct {
+		bug    string
+		checks []string
+		faults dsttest.Faults
+		spec   clusterSpec
+		seeds  int // 0: the quick tier's
+	}
+	n := func(ks ...check) []string {
+		var out []string
+		for _, k := range ks {
+			out = append(out, checkName[k])
+		}
+		return out
+	}
+	// With every candidate fix on (DST.md 7, 18), so known upstream bugs
+	// don't trip a check before the planted one does.
+	all := []row{
+		{"alive-equal-inc", n(C1), everything, quick, 0},
+		{"suspect-self", n(C2), everything, quick, 0},
+		{"refute-no-bump", n(C3), everything, quick, 0},
+		// C18 is C5's diagnosis when the missing node is held dead.
+		{"pushpull-skips-new", n(C5, C18), everything, quick, 0},
+		{"dead-as-left", n(C4), everything, quick, 0},
+		{"confirm-stops-timer", n(C6), dsttest.Faults{Loss: true}, quick, 0},
+		{"pushpull-revives-dead", n(C19), dsttest.Faults{Loss: true}, quick, 0},
+		{"late-silent-suspicion", []string{finalC19}, dsttest.Faults{}, quick, 0},
+		// Stale deaths are rare in the quick tier: more seeds. A process
+		// that started after everyone held the node dead never learns it
+		// at all (push-pull carries a dead, which it ignores for a node it
+		// doesn't know): C5 without C18's diagnosis.
+		{"merge-ignores-dead-self", append(n(C18, C5), finalC18), massFaults, mass, 100},
+		{"meta-truncated", n(C5), dsttest.Faults{Crash: true, Kill: true}, quick, 0},
+		{"reclaim-ignores-state", n(C23), movingFaults, moving, 0},
+		{"suspicion-early", n(C7), everything, quick, 0},
+		// Its false deaths go on in recovery too, so the end checks (C19,
+		// or C18 when a running node is held dead) catch some seeds.
+		{"false-deaths", []string{finalC8, finalC19, finalC18}, dsttest.Faults{Network: true}, quick, 0},
+		{"join-on-suspect", n(C9), everything, quick, 0},
+		// Its bumped incarnations also keep some seeds from converging.
+		{"merge-bumps-inc", n(C10, C5), everything, quick, 0},
+		{"pushpull-no-userstate", n(C11), everything, quick, 0},
+		{"ack-any-seq", n(C15), everything, quick, 0},
+		{"fallback-never", n(C25), everything, quick, 0},
+		{"reliable-acks-undelivered", []string{finalC14}, everything, quick, 0},
+		{"pushpull-handler-leaks", n(C24), everything, quick, 0},
+		{"join-counts-failures", n(C16), everything, foreign, 0},
+		{"merge-ignores-refusal", n(C5), everything, foreign, 0},
+		{"alive-delegate-ignored", n(C26), everything, foreign, 0},
+		{"keyring-keeps-removed", n(C22), dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true}, keys, 0},
 		// Upstream's behaviour under a check only the fix satisfies.
-		{"upstream-node-state", "C21:", everything, quick, 0},
-		{"upstream-merge-refusal", "C16:", everything, foreign, 0},
-		{"join-counts-failures", "C16:", everything, foreign, 0},
-		{"merge-ignores-refusal", "C5:", everything, foreign, 0},
-		{"upstream-fallback-deadline", "C17:", everything, quick, 0},
-		{"upstream-join-after-leave", "C20:", everything, quick, 0},
-	} {
-		t.Run(c.bug, func(t *testing.T) {
-			// With the candidate fixes on, so known upstream bugs (DST.md 7)
-			// don't trip a check before the planted one does.
-			on := c.bug + "," + fixes
-			os.Setenv("DSTBUG", on)
-			activeBug = on
-			defer func() { activeBug = ""; os.Unsetenv("DSTBUG") }()
-			o := quickOpts(c.faults)
-			if c.seeds > 0 {
-				o.Seeds = c.seeds
-			}
-			o.DeterminismChecks = -1
-			rep := dsttest.Sweep(o, func(h *dsttest.Harness) {
-				cl := newCluster(h, c.spec)
-				cl.runFor = o.FaultPhase + o.RecoveryPhase
-				cl.checkConvergence(h)
-				if o.Faults.Loss {
-					cl.checkCompleteness(h, true)
-				}
-				h.Final("C14: reliable messages delivered", func(*dst.World) error { return cl.checkDelivery(h) })
-				h.Final("C8: strict accuracy inside the envelope", cl.checkAccuracy)
-				h.Final("C19: still converged at the end", cl.checkStillConverged)
+		{"upstream-node-state", n(C21), everything, quick, 0},
+		{"upstream-merge-refusal", n(C16), everything, foreign, 0},
+		{"upstream-fallback-deadline", n(C17), everything, quick, 0},
+		{"upstream-join-after-leave", n(C20), everything, quick, 0},
+	}
+	// Without fix-reliable-ack (reliable-drops-tail is a plant for
+	// upstream's path) and fix-retry-self-inc (it re-advertises above a
+	// dropped update or leave, masking the two plants).
+	partial := []row{
+		{"reliable-drops-tail", append(n(C14), finalC14), everything, quick, 0},
+		{"leave-stale-inc", n(C12), everything, quick, 0},
+		{"update-stale-inc", n(C13), everything, quick, 0},
+	}
+	base := quickOpts(everything)
+	base.DeterminismChecks, base.KeepGoing = -1, true
+	plants := func(rows []row) []dsttest.Plant {
+		var out []dsttest.Plant
+		for _, r := range rows {
+			o := quickOpts(r.faults)
+			out = append(out, dsttest.Plant{
+				Bug: r.bug, Checks: r.checks, Seeds: r.seeds,
+				Options: func(op *dsttest.Options) { op.Faults = r.faults },
+				Setup:   setup(o, r.spec),
 			})
-			if len(rep.Failed) == 0 {
-				t.Fatalf("%s not caught in %d seeds", c.bug, rep.Runs)
+		}
+		return out
+	}
+	for _, g := range []struct {
+		name  string
+		fixes []string
+		rows  []row
+	}{
+		{"every-fix", combinedFixes, all},
+		{"no-ack-no-retry", slices.DeleteFunc(slices.Clone(combinedFixes), func(f string) bool {
+			return f == "fix-reliable-ack" || f == "fix-retry-self-inc"
+		}), partial},
+	} {
+		t.Run(g.name, func(t *testing.T) {
+			t.Setenv("DSTFIX", strings.Join(g.fixes, ","))
+			if v := os.Getenv("DST_PLANTS"); v != "" { // a subset, comma-separated
+				g.rows = slices.DeleteFunc(g.rows, func(r row) bool { return !slices.Contains(strings.Split(v, ","), r.bug) })
 			}
-			err := rep.Failed[0].Err.Error()
-			if !slices.ContainsFunc(strings.Split(c.check, "|"), func(ch string) bool { return strings.Contains(err, ch) }) {
-				t.Fatalf("%s caught by the wrong check (want %s): seed %d: %s", c.bug, c.check, rep.Failed[0].Seed, err)
-			}
-			t.Logf("%s caught by %s: %d of %d seeds, first seed %d: %.200s", c.bug, c.check, len(rep.Failed), rep.Runs, rep.Failed[0].Seed, rep.Failed[0].Err)
+			dsttest.Plants(t, base, setup(base, quick), plants(g.rows))
 		})
 	}
+}
+
+// TestDSTPlantReplay replays a plant's sweep as an ordinary run, for its
+// full errors and -dst.seed=N -dst.v: DST_PLANT=name (its quick-tier
+// setup, everything faults; DST_PLANT_FAULTS=loss for the Loss class),
+// with every fix on.
+func TestDSTPlantReplay(t *testing.T) {
+	p := os.Getenv("DST_PLANT")
+	if p == "" {
+		t.Skip("DST_PLANT=name to run")
+	}
+	t.Setenv("DSTFIX", strings.Join(combinedFixes, ","))
+	t.Setenv("DSTBUG", p)
+	f := dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true, Pause: true, Gray: true}
+	if os.Getenv("DST_PLANT_FAULTS") == "loss" {
+		f = dsttest.Faults{Loss: true}
+	}
+	o := quickOpts(f)
+	o.DeterminismChecks = -1
+	dsttest.Run(t, o, setup(o, quick))
 }

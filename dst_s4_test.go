@@ -9,7 +9,6 @@ package memberlist
 import (
 	"log"
 	"net"
-	"os"
 	"testing"
 	"time"
 
@@ -27,9 +26,7 @@ import (
 // remove it.
 func TestStaleAckAfterRestart(t *testing.T) {
 	run := func(fix string) (wrong, runs int) {
-		activeBug = fix
-		os.Setenv("DSTBUG", fix)
-		defer func() { activeBug = ""; os.Unsetenv("DSTBUG") }()
+		defer setSwitches(fix)()
 		rep := dsttest.Sweep(dsttest.Options{Seeds: 10, FaultPhase: 5 * time.Second, RecoveryPhase: time.Second, DeterminismChecks: -1, Parallel: 1}, func(h *dsttest.Harness) {
 			staleAck(h, func(pingErr error) {
 				if pingErr == nil {

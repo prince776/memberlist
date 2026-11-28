@@ -32,12 +32,12 @@ func TestLogging_Conn(t *testing.T) {
 		t.Fatalf("bad: %s", s)
 	}
 
-	ln, err := net.Listen("tcp", ":0")
+	ln, err := theRealWorld().Net().Listen("tcp", ":0")
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
 
-	conn, err := net.Dial("tcp", ln.Addr().String())
+	conn, err := theRealWorld().Net().Dial("tcp", ln.Addr().String())
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}

@@ -87,7 +87,7 @@ func (c *cluster) checkCompleteness(h *dsttest.Harness, strict bool) {
 					break
 				}
 				if w.Since(l.at) > d {
-					h.Failf("C6: %v, %v after it was lost (bound %v)", err, w.Since(l.at), d)
+					c.failf(C6, "%v, %v after it was lost (bound %v)", err, w.Since(l.at), d)
 					return
 				}
 				w.Sleep(step)

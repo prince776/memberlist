@@ -9,15 +9,17 @@ replayable from its seed.
 Base: upstream `master` at `5cd2c4b0fb09caea5de03aae1adb9c36374ef3e0`
 (2026-10-12, "Bump actions/upload-artifact (#385)").
 
-Status (2026-11-28): checkpoint 1 (this design) approved, with the
-decisions in section 10. **Phase 1, the migration, is done** (section 3,
-"As built"): upstream's full suite in Docker (golang:1.25) is identical on
-the base and the migrated tree, 143 pass and 2 skip each. go-dst-kit's L1
-to L4 are built and merged. **Phase 2, faults and checks, is built**
-(section 6, "As built"): C1 to C5 and C7 to C15, each caught by its own
-planted bug, C6 included. One
-upstream bug is confirmed so far (S4, section 7). The phase-4 baseline has
-not started.
+Status (2026-11-28): **concluded.** The phases ran in order, each
+reviewed:
+1. Migration (section 3): upstream's suite is identical before and after
+   in Docker.
+2. Faults and checks (section 6): C1–C15, each caught by its own plant.
+3. The baseline (section 12): 1,800 seeds, no memberlist check failing.
+4. The blind benchmark (section 13).
+
+Findings S4, S7, S10 and N3 (section 14), each with a failing test, a fix
+switch and an upstream draft (section 11, not posted). Future work and
+library proposals are in sections 15 and 16.
 
 Method, in order (raft's lessons): 1. migrate onto a World; 2. model the
 faults inside memberlist's contract; 3. tests and checks, each shown to fail on
@@ -40,6 +42,9 @@ and PRs are not read until after the baseline.
 11. [Upstream drafts (not posted)](#11-upstream-drafts-not-posted)
 12. [The baseline](#12-the-baseline)
 13. [The blind benchmark](#13-the-blind-benchmark)
+14. [Findings](#14-findings)
+15. [Future work](#15-future-work)
+16. [Library lessons](#16-library-lessons-proposals-for-go-dst-kit-not-built)
 
 ## 1. The contract, from its users' side
 
@@ -752,6 +757,67 @@ deadlocks today.
 The proposed fix trades that for a goroutine that stays blocked on a
 reader that stopped, and the doc line covers it.
 
+### S7: SendReliable can return nil for a message the receiver drops
+
+**Summary.** `SendReliable`'s doc says "Delivery is guaranteed if no
+error is returned". It returns as soon as `conn.Write` has buffered the
+message on a fresh TCP connection, and nothing acknowledges it. The
+receiver (`handleConn`) gives the whole exchange one deadline, TCPTimeout
+from accepting the connection. If the bytes arrive later, its read fails
+("failed to receive and remove the stream label header: … i/o timeout"),
+and it closes the connection and drops the message. The sender has
+already returned nil. The reset its bytes draw comes back after that.
+
+Bytes arrive late when:
+- a segment is lost (TCP retransmits after at least 200ms, doubling);
+- the link is slow;
+- the sender stalls between connecting and writing (GC, CPU);
+- the receiver stalls after accepting.
+
+**Reproduction.** `TestReliableLostAfterStall` in
+`prince776/memberlist@dst`, `dst_s7_test.go`: the sending goroutine stalls
+for 2×TCPTimeout after connecting. SendReliable returns nil and the
+message never arrives, on 10 of 10 seeds.
+
+**How often.** In randomized simulation, at full time scale:
+- 88 per 200 seeds with gray links;
+- 149 per 200 seeds with every fault class;
+- a few with only crashes or pauses (2 to 6 per 200).
+
+**Proposed fix.** Either one of these:
+- Make it true: the receiver writes a one-byte acknowledgement once it has
+  handed the message to the delegate, and SendReliable waits up to
+  TCPTimeout for it, returning an error otherwise. With it, the
+  reproduction gets an error on 10 of 10 seeds. It is a wire change, so it
+  would be gated on the protocol version.
+- Make the doc match: "nil means the message was written to the
+  connection; it may still be lost if the receiver doesn't read it within
+  TCPTimeout".
+
+### N3: GossipToTheDeadTime's "chance to refute" needs a queued dead message
+
+**Summary.** The doc says "GossipToTheDeadTime is the interval after which
+a node has died that we will still try to gossip to it. This gives it a
+chance to refute." But gossip only carries broadcasts still queued.
+`gossip()` returns when nothing is pending, dead nodes aren't probed, and
+push-pull picks live peers. A dead message is spent after λ =
+RetransmitMult·⌈log10(n+1)⌉ transmissions, within a few gossip intervals.
+
+So after a partition during which both sides declared the other dead,
+nothing reaches either side once it heals, in a quiet cluster. The split
+stays until something external calls Join (Serf's reconnect does).
+
+**Reproduction.** The baseline's AgentOff seed 97 (5 nodes, LAN ×0.2): a
+3.05s partition both sides declared, still split 62s into recovery.
+
+**Proposed fix.** The doc says the chance exists only while a dead
+broadcast about the node is still queued, and that healing splits needs a
+rejoin (Serf's reconnect).
+
+A behaviour change would be to keep gossiping dead nodes within
+GossipToTheDeadTime even with nothing queued, or to re-queue a dead
+message for them; that is beyond a doc fix.
+
 ## 12. The baseline
 
 Plain exploration only (no guided search), the full tier: every base
@@ -893,3 +959,110 @@ issues, as far as their titles and bodies show.
   envelope stops crediting a fallback with no budget.
 - **#306:** a `-race` test on the real World, calling `Members()` while
   gossip runs.
+
+## 14. Findings
+
+The adoption's conclusions about memberlist (base 5cd2c4b). Each finding
+has a test that fails on upstream code, and a fix behind a `bug()` switch
+(`-tags dstbugs`) that passes it; the default build keeps upstream
+behaviour. Upstream drafts are in section 11, drafts only, never posted.
+
+| # | Mechanism | Test that fails upstream | Fix switch, and its result | Draft |
+|---|---|---|---|---|
+| S4 | an ack carries only a sequence number, and sequence numbers restart at 0, so after a restart a delayed ack for the old process's probe completes the new process's probe of another node: a dead or absent node looks alive for a probe | `TestStaleAckAfterRestart`: A's Ping of C (no memberlist there) succeeds on 10 of 10 seeds | `fix-random-seq` (random first sequence number): fails as it must on 10 of 10 | §11 S4 |
+| S7 | SendReliable returns once the bytes are buffered, unacknowledged; the receiver's single read deadline (TCPTimeout from accept) drops late bytes, contradicting "delivery is guaranteed if no error is returned" | `TestReliableLostAfterStall`: nil returned and the message lost on 10 of 10 | `fix-reliable-ack` (receiver acks after NotifyMsg, sender waits): an error on 10 of 10 | §11 S7 |
+| S10 | events are delivered after Shutdown, under the node lock; with ChannelEventDelegate and a reader that stopped at Shutdown, the lock stays held, and the instance leaks and hangs callers | `TestEventAfterShutdownWedgesNodeLock`: NumMembers wedges on 10 of 10, naturally and with the check-then-act race forced | `fix-s10-unlock` (deliver after the unlock; proposed): holds 10 of 10 in both. `fix-s10-lock` holds too, at a cost; `fix-s10-check` fails the forced race 10 of 10 | §11 S10 |
+| N3 | a split both sides declared dead doesn't heal without a rejoin; GossipToTheDeadTime only helps while a dead message is queued | baseline AgentOff seed 97 (a scenario, not yet a dedicated test) | doc fix | §11 N3 |
+
+Rates in the baseline (9 classes × 200 seeds, full tier):
+- S4: 1 (about 1 per 20 Everything seeds in the quick tier).
+- S7: 251 losses in all.
+- S10: events after Shutdown in every class, 52% of graceful Shutdowns
+  under all faults.
+
+**By design, not findings:**
+- **N2:** incarnations aren't persisted. A new process that leaves before
+  it caught up with its predecessor's incarnation can be overridden by
+  the predecessor's alive.
+- **S5:** no re-merge of a split without a rejoin. That's what Serf's
+  reconnect is for.
+
+**The baseline's own result:**
+- No safety check failed (C1–C4, C9, C10, C12, C14's integrity).
+- No liveness check failed (C5, C6, C11, C13).
+- No strict accuracy failure (C8) inside the envelope.
+- 1,800 seeds in all.
+
+## 15. Future work
+
+In priority order, cheapest first; none of it is built.
+
+1. **A refusing MergeDelegate (#132).** A per-seed MergeDelegate that
+   refuses some joins (by name or meta), and a check: Join returns nil
+   only if the remote accepted the joiner. The code at base sends state
+   before merging, so it would likely fail at once.
+2. **ProbeTimeout ≥ ProbeInterval (#149).** Drop the harness's
+   PI ≥ 2·PT clamp for a share of seeds, with UDP-blocked links where only
+   the TCP fallback gets through. The envelope must then stop crediting a
+   fallback with no time budget (PI − PT ≤ 0), and C8 or a direct
+   "fallback succeeds when TCP works" check would show it.
+3. **A mass-restart fault (#311).** Most machines restarted within seconds
+   (the library proposal below). With it, a time-bounded "no live node held
+   dead, unexcused, for longer than X" check through recovery, and seeds
+   with push-pull off, since push-pull heals within C5's bound.
+4. **C10 generalized to deaths (#312).** Once every live process has held
+   a machine dead or lost, none holds it alive again unless it restarted.
+   Also spread-out detection: GossipToTheDeadTime short against
+   detection, and the larger clusters the harness can afford.
+5. **S2 and S3** (UpdateNode and Leave losing to a racing refutation): a
+   scripted test that suspects the local node during the call. C12 and
+   C13 already catch their effects (plants), and nothing fired in the
+   baseline.
+6. **S1** (`Node.State` never maintained): a unit test on NotifyLeave's
+   Node for a left and a failed node. Cheap, but it needs no simulation.
+7. **Join after Leave on one instance (#217, #140):** a workload
+   operation, and first a decision on what it should do, since the
+   contract is silent.
+8. **Slow delegates and many push-pulls (#259):** a delegate-latency fault
+   (LocalState, MergeRemoteState) and a check on refused push-pulls; and
+   the S10 test extended to count refusals with the lock wedged.
+9. **S6 and #306** (data races on returned nodes): a `-race` test on the
+   real World. Out of DST's reach: it runs one goroutine at a time.
+10. **S8, S9:** S8 (refute queued under the address key) through C1 and
+    C10 under heavier gossip; S9 (push-pull before setAlive) with address
+    changes, which are out for now.
+11. **N3 as a dedicated test:** the seed-97 scenario scripted, with a
+    switch for the behavioural alternative.
+
+## 16. Library lessons (proposals for go-dst-kit, not built)
+
+Generic pieces this adoption needed or found missing. Nothing has gone
+into the library beyond L1–L4, L7 and the dstmigrate fixes already merged.
+
+- **P1. A mass-restart nemesis.** Faults.MassRestart: in a share of seeds,
+  restart most or all machines within a short window, a rolling deploy or
+  a power event, drawn from its own stream like L7. Memberlist's #311
+  needs it; any system with restart-time state (raft terms, leases) gains
+  from it.
+- **P2. Delegate or callback latency as a fault.** A way to stall an
+  adopter's callbacks (`w.Buggify`-style points the harness wraps around
+  them) so slow-consumer bugs (#259, S10) show without a hand-written
+  stall. It may just be a documented pattern rather than an API.
+- **P3. Dead-process bookkeeping in Harness.** Twice the harness needed to
+  ask "was this process's machine down, and from when?" (C13's dead-call
+  rule, C14's delivery, C8's excuses). A `Machine.Incarnation()` (boot
+  count) and `Machine.DownAt(t)` would save adopters the downtime-interval
+  arithmetic.
+- **P4. Per-seed relaxation counting.** `Sometimes` counts occurrences;
+  "how many seeds leaned on this" needs `Result.Coverage` and a test of
+  one's own (`TestDSTRelaxationReport`). A `SometimesOnce` per run, or a
+  per-seed count column in the sweep summary, would make "does a relaxed
+  check fire on most seeds?" a one-liner.
+- **P5. A stuck-goroutine report naming the lock holder.** In S10 the
+  report showed the waiter ("lock (read)"), not the goroutine holding the
+  lock. Naming holders for dst.Mutex and RWMutex would have made the wedge
+  obvious at once.
+- **P6. A documented "envelope" recipe.** Not an API: a doc page on
+  conditioning strict checks on per-seed fault draws (the timeline plus a
+  probability model), and on counting what falls outside, so the next
+  gossip or consensus adopter doesn't rediscover it.

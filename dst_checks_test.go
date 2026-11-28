@@ -165,16 +165,6 @@ func (c *cluster) checkConvergence(h *dsttest.Harness) {
 				return
 			}
 			if w.Since(start) > b.converge {
-				if c.spec.agentOff && c.mutualSplit() && (c.k.tcpOnly || c.expectedFalseDeaths() > 1e-3) {
-					// S5 (DST.md 14), from the state: with no agent, two sides
-					// that have each forgotten the other never re-merge, and
-					// here no long partition made them (D4's case below) but
-					// TCP-only writes that block, or false deaths (round 2,
-					// hunt seeds 504 and 780). A one-sided forget still fails.
-					h.Logf("memberlist: C5 not required: a mutual split without the agent: %v", err)
-					h.Sometimes("C5 not required: a mutual split without the agent (S5)")
-					return
-				}
 				if c.spec.agentOff && c.k.pushPullOff {
 					// No push-pull and no agent: nothing in the system
 					// repairs a missed alive or a stale dead (no anti-entropy,
@@ -197,6 +187,16 @@ func (c *cluster) checkConvergence(h *dsttest.Harness) {
 						h.Sometimes("C5 not required: isolated too long without the agent")
 						return
 					}
+				}
+				if c.spec.agentOff && c.mutualSplit() && (c.k.tcpOnly || c.expectedFalseDeaths() > 1e-3) {
+					// S5 (DST.md 14), from the state: with no agent, two sides
+					// that have each forgotten the other never re-merge, and
+					// here no long partition made them (D4's case above) but
+					// TCP-only writes that block, or false deaths (round 2,
+					// hunt seeds 504 and 780). A one-sided forget still fails.
+					h.Logf("memberlist: C5 not required: a mutual split without the agent: %v", err)
+					h.Sometimes("C5 not required: a mutual split without the agent (S5)")
+					return
 				}
 				if why := c.flapping(); why != "" {
 					// Persistent gray failure, out of contract: suspicions go

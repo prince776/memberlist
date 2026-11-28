@@ -9,7 +9,7 @@ replayable from its seed.
 Base: upstream `master` at `5cd2c4b0fb09caea5de03aae1adb9c36374ef3e0`
 (2026-10-12, "Bump actions/upload-artifact (#385)").
 
-Status (2026-11-28): **round 2 built and paused before its full runs** (section 20);
+Status (2026-11-29): **round 2 done** (section 20): every plant caught, the 1,000-seed hunt with every fix on green, findings N6 and N7;
 baseline v2 is section 19, round 1 section 18. The first adoption concluded
 as below; its phases ran in order, each reviewed:
 1. Migration (section 3): upstream's suite is identical before and after
@@ -2043,6 +2043,175 @@ No natural hit: `fix-off:random-seq` (S4, scripted only), `fix-off:retry-self-in
 - **Seed 292 (C8), not yet classified:** push-pull off, a join storm, one seed.
 
 **Upstream's suite** at this commit, in Docker (`golang:1.25`, `-skip '^TestDST'`): `ok` in 41s.
+
+### The hunt's classification, acted on (2026-11-29)
+
+Approved by Prince, each with a condition. Each change is counted by a
+Sometimes marker, so a seed that leans on it is visible in the coverage.
+
+- **A mutual split without the agent (S5, by design):** C5 isn't
+  required only when all of these hold:
+  - the state shows a mutual split: the running nodes fall into parts,
+    and neither part holds a node of another alive or suspect;
+  - no agent is running;
+  - the seed is TCP-only (writes that block) or expects false deaths
+    (C8's envelope, above 0.001).
+
+  A one-sided forget still fails. It is a generalisation of D4's
+  partition case. Marker: "C5 not required: a mutual split without the
+  agent (S5)". Seeds 504 and 780.
+- **Push-pull off, a member not held at all: counted, not failed.**
+  - *Why:* without push-pull, nothing syncs a full membership. The agent
+    reconnects only the members a process marked failed, so a member a
+    process never learned (its join push-pull and the member's gossiped
+    alive both missed it), or reaped, stays unknown to it.
+  - *A3 revised:* A3 counted C5 failing with push-pull off as #311's
+    symptom. #311's symptom is a live node held dead, and that stays a
+    C18 failure: C18's "forgotten" case is off with push-pull off, its
+    "held dead" case isn't.
+  - Marker: "C5 weakened: push-pull off, a member not held at all".
+    Seeds 683, 716, 767, 919 and 982.
+- **C8, a dead carried by a join with push-pull off.** This relaxes
+  C8's stale-state bound for push-pull off only.
+  - *The bound:* C8's window allows stale state for one push-pull
+    interval: a remote Dead merged from push-pull is a suspicion from the
+    merging node itself. With push-pull off that interval is 0. A join's
+    push-pull still carries a Dead, and nothing bounds how long it lives
+    where it's held.
+  - *The rule:* a declaration is excused when another process declared
+    the same process of the accused (its boot) dead before the window,
+    and that earlier declaration was itself excused. The copy is then a
+    derived copy of an allowed declaration. The run log names the origin
+    and its excuse. A copy of a C8 failure isn't excused.
+  - *Seed 292:*
+    - node3 declared node4 dead at 9.16s, 70 ms after node4's new process
+      started. That origin is excused: "the accused's process was young".
+    - node1's fresh process (9.89s) took the Dead in its join's
+      push-pull, as a suspicion from itself.
+    - node4 refuted at 11.73s, and the refutation missed node1.
+    - node1 declared node4 dead at 12.32s, with 0 confirmations.
+
+    No pause is in the window (10.7–12.3s); those of node1 and node3
+    ended by 9.67s. There is no disk on the path.
+  - Marker: "a declaration excused: a stale dead carried by a join
+    (push-pull off)".
+
+**Known-bug masks** (to remove when the bug gets a fix):
+
+| Mask | Bug | Marker | Why it can't be a fix yet |
+|---|---|---|---|
+| C5: with push-pull off, a process behind its own incarnation (others hold it higher, alive) is counted | N2 (incarnations aren't persisted) | "C5 weakened: push-pull off, a process behind its own incarnation (N2)" | N2 has no fix switch: a fix would persist incarnations, outside memberlist's API. Seed 982: node7's observer at incarnation 5, its process at 3. Push-pull is what normally teaches a restarted process its predecessor's incarnation, so it can refute above it. |
+
+**Shrink on 292 and 982** (`TestDSTShrink`, `DST_SHRINK_SEED=N`, 60
+tries):
+- **292:** kept Crash, Partition, Network, Pause, Gray, Kill, Loss and
+  MassRestart, and dropped the rest. The fault phase stayed at 10s;
+  144,451 steps against 144,455, in 23 tries.
+- **982,** shrunk on the commit before the changes above, so it still
+  failed: kept Partition, Network, Pause, Services, Gray, Kill, Loss,
+  DiskErrors and MassRestart, and dropped Crash, Disk and Points. Steps
+  stayed at 257,579, in 24 tries.
+
+982 kept Services and DiskErrors, which memberlist never exercises. So
+classes share a random stream somewhere in the nemesis, and "kept" is
+weak evidence that the failure needs a class. Both seeds went to
+go-dst-kit's per-event dropping as test cases.
+
+### The 1,000-seed hunt with every fix on, after the changes (go-dst-kit main 6ea3954)
+
+Two 500-seed runs, one at a time at GOMAXPROCS=4, cell `none` (every
+fix on, the hunt's mix: a twentieth of the seeds large). Split with
+`DST_COMBINED_FIRST`.
+
+| Seeds | Failed | Nondeterministic | Wall |
+|---|---|---|---|
+| 1–500 | 0 | 0 | 8:01 |
+| 501–1000 | 0 | 0 | 5:37 |
+
+The 8 failures of the hunt before the changes now pass: 292 by C8's
+join-carried dead, 504 and 780 by the mutual split, and 683, 716, 767,
+919 and 982 by "not held". 982 also needs the N2 mask.
+
+**What the changes lean on, over the 1,000 seeds** (seeds, then times):
+- **The mutual split (S5):** 9 seeds. Those runs checked the mutual
+  split ahead of the older relaxations (D4, "push-pull off and no
+  agent"). 7 of the 9 passed the hunt before, so older relaxations
+  covered them. It now comes after the older ones, and counts only what
+  they leave: 504 and 780, both replayed.
+- **Push-pull off, a member not held:** 30 seeds, 7,738 times. This
+  over-counts what C5 needs: it counts at every convergence poll, not
+  only at B. Five seeds needed it to pass: 683, 716, 767, 919 and 982.
+- **N2's mask:** 5 seeds, 993 times. It counts at every poll too;
+  982 needed it.
+- **C8, a stale dead carried by a join:** 1 seed, 292. Its origin,
+  node3's declaration, is excused as a young process.
+
+**The round-2 reach markers, over the 1,000 seeds:**
+- **#312:** a lost node held alive again by a process that had held it
+  dead or forgotten it: 32 seeds, 54 times. Counted, not failed (§19).
+- **#311's symptom, short of C18:** a stale death outlived a push-pull
+  interval: 70 seeds. No C18 failure.
+- **R4 and #259:** push-pull handlers at one node peaked at 24 (the
+  marker at 16 hit in 4 seeds). #259 needs 128, so no refusal.
+- **R6:** a node re-tagged after refuting, 415 seeds. S2/S3's switch
+  `fix-retry-self-inc` still gets no natural hit when off.
+- **R5 and N4:** a message delivered to the node now at the target's old
+  address, 13 seeds.
+- **R8 and N6:** UpdateNode refused a meta no gossip packet holds, 39
+  seeds, all with the fix on, so none hung.
+- **A8 and C22:** key rotation in 79 seeds and enabling in 156. The
+  intruder was refused in 235 seeds, and no node held it.
+- **A13:** an AliveDelegate refused a node of the other datacenter, 146
+  seeds.
+- **R3 and C25:** a TCP fallback ping started in 699 seeds. No probe
+  counted a failure without trying it.
+
+### Round 2: the table
+
+| Item | Built | Proof | What it found or reached |
+|---|---|---|---|
+| R1, A9 large clusters | yes | the existing plants in the hunt's share | 43 large seeds in 1,000. #312's mechanism 32 seeds, #311's symptom marker 70, no C18 |
+| R2 C14 strict under the fix | yes | `reliable-acks-undelivered` 10 in 25 | nothing new |
+| R3 C25 TCP fallback | yes | `fallback-never` 22 in 25 | nothing new |
+| R4 join storms, #259's reach | yes | the high-water mark, peak 24 | #259 not reached (128 needed) |
+| R5 stale-address sends | yes | counted misdeliveries | N4: 13 seeds |
+| R6 re-tag after refuting | yes | C13, as built | 415 seeds; S2/S3 still scripted only |
+| R7 S4 scripted only | yes | `TestStaleAckAfterRestart` | |
+| R8 N6 | yes | `TestUpdateNodeMetaTooLargeForPacket`, fails upstream | **N6, a finding** (§11) |
+| R9 per-seed marker counts | yes | `<out>.coverage` | the counts above |
+| A8 key rollouts, C22 | yes | `keyring-keeps-removed` 4 in 100 (weak) | nothing new |
+| A11 TCP-only transport | yes | the existing plants | S5's mutual split without an agent: 504 and 780, by design |
+| A13 AliveDelegate refusals, C26 | yes | `alive-delegate-ignored` 8 in 50 | nothing new |
+| A15 periodic rejoin | yes | C5, as built | nothing new |
+| C27, Join or push-pull after Shutdown | yes | `TestJoinInFlightAfterShutdown`, fails upstream; `fix-off:join-in-flight` 6 in 25 | **N7, a finding** (§11) |
+| The port to `dstbugs` and `dsttest.Plants` | yes | the plant table, every row caught | |
+
+Round 2's new findings are N6 (UpdateNode hangs when the meta can't fit
+a packet) and N7 (a Join or push-pull already under way at Shutdown
+pushes stale state). Neither is a benchmark issue.
+
+### The benchmark, rescored after round 2
+
+- **Blind (v1):** 0 found of 11 issues. Unchanged, and always shown.
+- **Targeted:** 5 issues found, the same as baseline v2. Every hit is
+  aimed.
+  - **Found, 5:** #132 (C16), #149 (C17), #217 and #140 (C20, on a
+    contract proposed by us), and #306 (the `-race` test).
+  - **Mechanism counted, not failed, 1:** #312. Round 2 widened its
+    reach: 32 seeds in 1,000 with every fix on, with large clusters
+    among them, against 8 in 300 in v2. Still only before every process
+    detected the loss, so it is no C19 failure.
+  - **Reachable, not hit, 2:**
+    - **#311:** the mass-restart class, push-pull off and large clusters
+      give its symptom short of C18 (a stale death outlived a push-pull
+      interval) in 70 seeds. No stale death outlasts C18's bound. Its
+      plant, `merge-ignores-dead-self`, is caught in 1 of 100 (weak).
+      The A3 revision above narrows C18 to its real symptom (held dead,
+      not "not held").
+    - **#259:** join storms reach 24 concurrent push-pull handlers, not
+      128.
+  - **Unchanged:** #229 not reproduced, #75 not a bug, #261 fixed
+    upstream.
 
 ### Where it paused (2026-11-28)
 

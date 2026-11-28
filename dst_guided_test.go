@@ -124,3 +124,38 @@ func truncate(s string, n int) string {
 	}
 	return s
 }
+
+// Verifies: C19's premise counts a detection only at the lost process's
+// own last incarnation or above, so an alive at a higher incarnation
+// still in flight when every process held the node dead at a lower one,
+// taken and passed on as memberlist's rules say, is no revival (round 3's
+// guided control: path 556/@102072:4986668350477282450!, every process
+// held 10.0.0.4 dead at 4, its last refutation was at 6).
+// Fails if: the replay fails C19 with the premise as built, or passes with
+// the premise before round 3 (harness-c19-any-dead), which would mean the
+// path no longer reaches the situation.
+func TestC19DetectionAtLostIncarnation(t *testing.T) {
+	p, err := dsttest.ParsePath("556/@102072:4986668350477282450!")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { combinedLarge = 0 }()
+	for _, c := range []struct {
+		extra    string
+		wantFail bool
+	}{{"", false}, {"harness-c19-any-dead", true}} {
+		sw := strings.Join(combinedFixes, ",")
+		if c.extra != "" {
+			sw += "," + c.extra
+		}
+		restore := setSwitches(sw)
+		combinedLarge = combinedHuntLarge
+		o := combinedOpts()
+		r := dsttest.RunPath(p, o, combinedSetup(o), nil)
+		restore()
+		failed := r.Err != nil && checkOf(r.Err) == "C19"
+		if failed != c.wantFail {
+			t.Errorf("switches +%q: C19 failed %v, want %v (err: %v)", c.extra, failed, c.wantFail, r.Err)
+		}
+	}
+}

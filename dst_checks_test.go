@@ -452,6 +452,9 @@ func (c *cluster) onChange(a *agent, m *Memberlist, name string) {
 	k := procKey{a.nd.name, a.boot, name}
 	who := fmt.Sprintf("%s (boot %d)", a.nd.name, a.boot)
 	s, ok := m.nodeMap[name]
+	if ok && s.DeadOrLeft() {
+		c.deadInc[k] = max(c.deadInc[k], s.Incarnation)
+	}
 	c.checkRevival(k, who, s, ok)
 	if !ok { // reaped: its history starts afresh
 		// Only if it held it: deadNode and suspectNode run the hook for a

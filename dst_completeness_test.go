@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/prince776/go-dst-kit/dst"
+	"github.com/prince776/go-dst-kit/dstbugs"
 	"github.com/prince776/go-dst-kit/dsttest"
 )
 
@@ -56,6 +57,9 @@ func (c *cluster) checkCompleteness(h *dsttest.Harness, strict bool) {
 		nd := c.byName[c.nameOf(m)]
 		losses = append(losses, loss{nd, h.World().Now()})
 		c.lostAt[nd.name] = h.World().Now()
+		if nd.ml != nil {
+			c.lostInc[nd.name] = nd.ml.incarnation.Load()
+		}
 		h.Logf("memberlist: %s lost for good", nd.name)
 		h.Sometimes("machine lost for good")
 	})
@@ -155,11 +159,34 @@ func (c *cluster) unboundedFallback() bool {
 // seed 51): a restarted process can take the lost node alive from a
 // snapshot sent before the detection and carry it on, and C19 says every
 // running process.
+//
+// Only a dead or left at the lost process's own last incarnation or above
+// counts: a lower one doesn't supersede that process's refutations, and
+// memberlist rightly takes an alive at a higher incarnation still in
+// flight, and passes it on (round 3's guided control, path
+// 556/@102072:4986668350477282450!: everyone held it dead at 4, its last
+// refutation was at 6). A process that forgot it counts by the dead it
+// held before; one that never held it, as detected.
 func (c *cluster) allDetected(name string, at time.Time) bool {
+	inc := c.lostInc[name]
+	if dstbugs.Bug("harness-c19-any-dead") {
+		inc = 0 // the premise before round 3
+	}
 	for _, n := range c.running() {
-		if s, ok := n.ml.nodeMap[name]; ok && !s.DeadOrLeft() {
+		k := procKey{n.name, n.boot, name}
+		s, ok := n.ml.nodeMap[name]
+		switch {
+		case ok && (!s.DeadOrLeft() || s.Incarnation < inc):
+			return false
+		case !ok && c.everDead(k) && c.deadInc[k] < inc:
 			return false
 		}
 	}
 	return true
+}
+
+// everDead reports whether the process has held the node dead or left.
+func (c *cluster) everDead(k procKey) bool {
+	_, ok := c.deadInc[k]
+	return ok
 }

@@ -333,19 +333,24 @@ func (c *cluster) excused(d declaration) string {
 		// nothing bounds how long such a dead lives where it is held, or
 		// carries the refutation to the suspecter (round 2's hunt seed 292:
 		// node3's dead of node4 at 9.2s, merged by node1's join at 11.7s,
-		// node4's refutation missed node1). The window can't cover it.
+		// node4's refutation missed node1). The window can't cover it, so
+		// a copy is excused when the declaration it can come from was
+		// itself excused: a derived copy of an allowed declaration.
 		return "a stale dead carried by a join (push-pull off)"
 	}
 	return ""
 }
 
 // declaredBefore reports whether another process declared the same
-// process of the accused (its boot) dead before t: a dead of it that
-// a join can carry.
+// process of the accused (its boot) dead before t, and that declaration
+// was itself excused: an allowed dead of it that a join can carry.
 func (c *cluster) declaredBefore(d declaration, t time.Time) bool {
 	for _, e := range c.declared {
 		if e.accused == d.accused && e.accusedBoot == d.accusedBoot && e.suspecter != d.suspecter && e.at.Before(t) {
-			return true
+			if why := c.excused(e); why != "" {
+				c.h.Logf("memberlist: C8: %s's dead of %s at %v copies %s's at %v, excused: %s", d.suspecter, d.accused, d.at.Sub(c.start), e.suspecter, e.at.Sub(c.start), why)
+				return true
+			}
 		}
 	}
 	return false

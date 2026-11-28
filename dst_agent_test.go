@@ -34,6 +34,8 @@ type agent struct {
 	members map[string]bool   // who this process's events say is a member (C9)
 
 	delegate *delegate
+
+	eventAfterShutdown bool // N1: this process delivered an event after Shutdown
 }
 
 // NotifyJoin, NotifyLeave and NotifyUpdate are its EventDelegate.

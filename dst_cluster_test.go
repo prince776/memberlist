@@ -283,6 +283,11 @@ func (c *cluster) run(w *dst.World, nd *node) {
 func (c *cluster) onEvent(a *agent, t NodeEventType, n *Node) {
 	if a.ml != nil && a.ml.hasShutdown() {
 		c.h.Sometimes("N1: an event delivered after Shutdown")
+		c.h.Sometimes(fmt.Sprintf("N1: %s after Shutdown", []string{"NotifyJoin", "NotifyLeave", "NotifyUpdate"}[t]))
+		if !a.eventAfterShutdown {
+			a.eventAfterShutdown = true
+			c.h.Sometimes("N1: a Shutdown followed by at least one event")
+		}
 	}
 	member := a.members[n.Name]
 	switch {

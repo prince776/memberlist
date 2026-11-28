@@ -212,13 +212,36 @@ func (c *cluster) staleDeath() string {
 
 // checkRevival is C19's first half (DST.md 17, A4; #312): once every
 // process running when a machine was lost for good holds it dead, left or
-// not at all (C6's detection), a process that has held it so since never
+// not at all (C6's detection, no process excused), a process that has held it so since never
 // holds it alive again: nothing of it is left to come back. Upstream's
 // push-pull carries third parties' state, so a process that forgot a dead
 // node can learn it alive again from one that didn't (#312).
 func (c *cluster) checkRevival(k procKey, who string, s *nodeState, ok bool) {
-	if _, gone := c.gone[k.subject]; !gone {
+	at, lost := c.lostAt[k.subject]
+	if !lost {
 		return
+	}
+	if _, gone := c.gone[k.subject]; !gone {
+		if !c.allDetected(k.subject, at) {
+			// #312's mechanism, before C19 applies: a process that held
+			// the lost node dead or forgot it learns it alive again from
+			// one that still holds it so (push-pull carries third
+			// parties). Counted.
+			if !ok || s.DeadOrLeft() {
+				c.notAliveEarly[k] = true
+			} else if c.notAliveEarly[k] {
+				delete(c.notAliveEarly, k)
+				c.h.Sometimes("#312: a lost node held alive again by a process that had held it dead or forgotten it")
+			}
+			return
+		}
+		// From now on: every process that has held it not alive so.
+		c.gone[k.subject] = c.h.World().Now()
+		for _, n := range c.running() {
+			if st, ok := n.ml.nodeMap[k.subject]; !ok || st.DeadOrLeft() {
+				c.notAlive[procKey{n.name, n.boot, k.subject}] = true
+			}
+		}
 	}
 	if !ok || s.DeadOrLeft() {
 		c.notAlive[k] = true
@@ -306,7 +329,16 @@ func (c *cluster) onChange(a *agent, m *Memberlist, name string) {
 		// new address never holds it alive at another again while that
 		// process of it runs (DST.md 17, A12).
 		if p, seen := c.last[k]; seen && p.addr == nd.ip && v.addr != nd.ip && s.State == StateAlive && !nd.m.Dead() && !nd.shut && nd.ml != nil {
-			c.h.Failf("C23: %s held %s at %s, where it runs, and now holds it alive at %s", who, name, nd.ip, v.addr)
+			if rank(p.state) == 2 {
+				// It held the name dead or left at the new address, and an
+				// alive from the old one reclaimed it: memberlist's reclaim
+				// (DeadNodeReclaimTime) can't tell a stale alive of a gone
+				// process from a new node. Counted; C5 (C23's first half)
+				// still requires one address at the end.
+				c.h.Sometimes("a dead name reclaimed by an alive from an address its node left")
+			} else {
+				c.h.Failf("C23: %s held %s at %s, where it runs, and now holds it alive at %s", who, name, nd.ip, v.addr)
+			}
 		}
 	}
 	if s.State == StateLeft {
@@ -346,7 +378,9 @@ func (c *cluster) onChange(a *agent, m *Memberlist, name string) {
 			c.h.Failf("C4: %s holds %s left at incarnation %d, but no process of %s left at or below it (leaves: %v)", who, name, s.Incarnation, name, c.leftAt)
 		}
 	}
-	if member := !s.DeadOrLeft(); member != a.members[name] {
+	// S10's fix-s10-lock delivers no event once Shutdown began: the map
+	// may move on without them then.
+	if member := !s.DeadOrLeft(); member != a.members[name] && !m.closing && !m.hasShutdown() {
 		c.h.Failf("C9: %s holds %s %s, but its events say member %v", who, name, s.State.metricsString(), a.members[name])
 	}
 }

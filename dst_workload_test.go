@@ -216,10 +216,12 @@ func (c *cluster) delivered(a *agent, s string) {
 		c.h.Failf("C14: %s (boot %d) received a message no one sent: %q", a.nd.name, a.boot, s)
 		return
 	}
-	if m.to != a.nd.name && slices.Contains(c.wasAt[m.to], a.nd.ip) {
-		// N4 (DST.md 17): the sender held the target at an address it had
+	if m.to != a.nd.name && slices.Contains(c.wasAt[m.to], a.nd.ip) && !(m.reliable && bug("fix-user-msg-target")) {
+		// N4 (DST.md 18): the sender held the target at an address it had
 		// left, now another node's; memberlist checks a ping's target
-		// name, not a user message's, so the other node gets it. Counted.
+		// name, not a user message's, so the other node gets it. Counted;
+		// a failure for a reliable message with the candidate fix on (a
+		// best-effort datagram still carries no name).
 		c.h.Sometimes("N4: a message delivered to the node now at the target's old address")
 		return
 	} else if m.to != a.nd.name {

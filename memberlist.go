@@ -241,7 +241,7 @@ func newMemberlist(conf *Config) (*Memberlist, error) {
 		logger:               logger,
 		metricLabels:         conf.MetricLabels,
 	}
-	if bug("fix-random-seq") {
+	if fixed("fix-random-seq") {
 		m.sequenceNum = w.Rand().Uint32()
 	}
 	m.broadcasts.NumNodes = func() int {

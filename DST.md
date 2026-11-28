@@ -48,6 +48,7 @@ and PRs are not read until after the baseline.
 16. [Library lessons](#16-library-lessons-proposals-for-go-dst-kit-not-built)
 17. [Proposal: the next round (not built)](#17-proposal-the-next-round-not-built)
 18. [Round 1, as built](#18-round-1-as-built)
+19. [Baseline v2: one combined sweep](#19-baseline-v2-one-combined-sweep)
 
 ## 1. The contract, from its users' side
 
@@ -1069,6 +1070,18 @@ into the library beyond L1–L4, L7 and the dstmigrate fixes already merged.
   conditioning strict checks on per-seed fault draws (the timeline plus a
   probability model), and on counting what falls outside, so the next
   gossip or consensus adopter doesn't rediscover it.
+- **P7. Zero durations under virtual time** (from N5, section 18).
+  Virtual time makes deadline arithmetic exact, so `Until(deadline)` can
+  be exactly 0. APIs where zero means "no timeout" (net.Dialer, the
+  World's Dial, many clients) then get "wait forever", where real code
+  almost always gets a small negative value, meaning expired. go-dst-kit
+  could do either of two things:
+  - flag a zero timeout passed to a World dial or context that was
+    computed from a deadline (a lint, or a counted event);
+  - add a drawn nanosecond of jitter to a goroutine's time on wake.
+
+  Either way the simulation stops overstating such edges, while still
+  showing them.
 
 ## 17. Proposal: the next round (not built)
 
@@ -1269,9 +1282,19 @@ failure of C16 is reported as that, not as a bug.
 - **N4 (new, the Moving class):** a SendReliable to a node at an address
   it has left, now another node's, is delivered to that other node.
   memberlist checks a ping's target name, but not a user message's.
-  Counted as `N4: …`. A candidate finding, not yet a dedicated test:
   Kubernetes reuses pod IPs, so senders with a stale view hand messages
   to the wrong node.
+  - **Test:** `TestUserMessageToReusedAddress`. b's process is killed and
+    a new node, c, starts at b's address; upstream, a's SendReliable to b
+    reaches c in 5/5 seeds.
+  - **Candidate fix:** `fix-user-msg-target`. The reliable message's
+    header names its target (`Node`, omitted when empty, so old peers
+    decode it), and the receiver drops a message for another node. c gets
+    nothing. With `fix-reliable-ack` as well, SendReliable returns an
+    error.
+  - **In the sweeps:** with the fix strict, a misdelivered reliable
+    message fails C14. Best-effort datagrams carry no name and stay
+    counted.
 
 - **N5 (new, A2's configs):** a TCP fallback dials with no timeout.
   - **Mechanism.** The fallback's dial timeout is `Until(deadline)`, and
@@ -1316,3 +1339,83 @@ failure of C16 is reported as that, not as a bug.
 
 **Not built:** baseline v2 and the rescore (section 17.4). They wait for
 the machine to be free.
+
+## 19. Baseline v2: one combined sweep
+
+Prince's rule (2026-11-28): no per-class sweeps. Baseline v2 is one
+combined sweep, `dst_combined_test.go`, after raft's
+`dst_phase3_test.go`.
+
+**The sweep:**
+- **Faults:** `AllFaults` with Kill, Loss and MassRestart, and the swarm
+  switches classes off per seed.
+- **Scenario,** from a stream of its own ("combined scenario"):
+  - plain (half the seeds), foreign nodes (a quarter), moving nodes (a
+    quarter);
+  - join seeds, with push-pull off in a quarter of those, in a third;
+  - no agent in a sixth.
+- **Knobs,** drawn as before: ProbeTimeout ≥ ProbeInterval, big state,
+  slow delegates, DeadNodeReclaimTime.
+- **Tier:** the quick tier (Local at a fifth of its timescale or less;
+  10s of faults, 60s of recovery).
+
+**The cells:**
+- **The hunt:** 300 seeds with every candidate fix on. Every failure is
+  logged for classification. Coverage is recorded, and the hunt fails if
+  an Expect-ed marker is never reached: every scenario and knob, mass
+  restarts, losses, moves, refusals, fallbacks, slow delegates, C6
+  detections, and a seed inside C8's envelope.
+- **Each plant (24):** every fix plus the plant. `update-stale-inc` and
+  `leave-stale-inc` run without `fix-retry-self-inc`, which re-advertises
+  above them and masks them.
+- **Each real bug whose fix makes a check strict (7):** every fix plus its
+  `upstream-` switch.
+- **Stopping:** a cell runs until its fifth failing seed (in chunks of
+  25) or 100 seeds. Output: one TSV line per cell, with seeds run,
+  failures, the first failing seed, which checks caught it, and markers
+  never reached.
+
+**Changes the combined mix needed:**
+- **C6** was strict only in seeds with no other faults, which almost
+  never come up in a combined sweep. It is now strict per detector: it
+  excuses a process that was paused since the loss, is slow, or hit N5.
+  Other faults only make probes of a lost node fail sooner.
+- **Losses** never take a join seed: with every seed gone, no restarted
+  node finds the cluster. They also never take a machine in a moving
+  seed.
+- **C9** doesn't hold a process to its events once Shutdown has begun.
+  S10's `fix-s10-lock` delivers none then.
+- **C23's second half** counts, rather than fails, a name held dead or
+  left at its new address and then reclaimed by an alive from the old
+  one. memberlist's reclaim can't tell a stale alive from a new node.
+  C5 still requires one address at the end.
+- **S4's fix** now goes through `fixed()`, so `upstream-random-seq` works.
+- **C19's premise** (every process has detected the loss) excuses no
+  process, unlike C6, and is taken lazily, at the first moment it holds.
+  Loss seed 8 showed why: a paused process still held the lost node
+  alive, while every other process had detected it. Its push-pull then
+  revived the node at a process that had reaped it, which is #312's
+  mechanism. Before every process has detected a loss, that is counted
+  (`#312: a lost node held alive again …`), not failed.
+
+**Cost:**
+- **Measured:** 50 seeds (the hunt's setting) took 43–135s at
+  GOMAXPROCS=2 on the shared machine, 0.9–2.7s per seed, depending on
+  load.
+- **Estimate:** the hunt is 300 seeds; the 31 other cells about 775 at
+  roughly 25 each, since scenario-bound plants need more seeds and weak
+  ones the full 100. That is about 1,075 seeds: 16–48 minutes at
+  GOMAXPROCS=2, and about 8–12 at 4 on a free machine.
+
+**Quick check:**
+- **`TestDSTCombinedSweep`** (50 seeds, every fix on): green.
+- **Three trial cells** at 25 seeds:
+  - `alive-equal-inc`: caught by C1 from seed 1;
+  - `fix-off:fix-node-state`: caught by C21 from seed 1;
+  - `merge-ignores-refusal`: caught in 3 seeds from seed 11, by C5 twice
+    and once by the workload running past recovery.
+
+The per-class quick sweeps (section 9) stay as fast iteration tests; the
+baseline is the combined sweep alone.
+
+**Not run yet:** the hunt and the plants pass. They wait for the machine.

@@ -27,7 +27,7 @@ func setup(o dsttest.Options, spec clusterSpec) func(h *dsttest.Harness) {
 		c.runFor = o.FaultPhase + o.RecoveryPhase
 		c.checkConvergence(h)
 		if o.Faults.Loss {
-			c.checkCompleteness(h)
+			c.checkCompleteness(h, true)
 		}
 		h.Final("C14: reliable messages delivered", func(*dst.World) error { return c.checkDelivery(h) })
 		h.Final("C8: strict accuracy inside the envelope", c.checkAccuracy)

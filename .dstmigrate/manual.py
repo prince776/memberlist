@@ -496,7 +496,7 @@ edit('memberlist.go',
     # S4: a process's sequence numbers start at random, so an ack meant
     # for an earlier process (still in flight, or from a peer that was
     # paused) almost never matches a probe of the new one.
-    ('''	m.broadcasts.NumNodes = func() int {''', '''	if bug("fix-random-seq") {
+    ('''	m.broadcasts.NumNodes = func() int {''', '''	if fixed("fix-random-seq") {
 		m.sequenceNum = w.Rand().Uint32()
 	}
 	m.broadcasts.NumNodes = func() int {'''),
@@ -935,4 +935,28 @@ edit('memberlist.go',
 		} else if !n.DeadOrLeft() {
 			nodes = append(nodes, &n.Node)
 		}'''),
+)
+
+# ---- N4 (DST.md 18): a reliable user message names its target (fix-user-msg-target) ----
+edit('net.go',
+    ('''type userMsgHeader struct {
+	UserMsgLen int // Encodes the byte lengh of user state
+}''', '''type userMsgHeader struct {
+	UserMsgLen int // Encodes the byte lengh of user state
+	// Node is the target's name, with N4's candidate fix: the receiver
+	// drops a message for another node (one at an address it has left).
+	Node string `codec:",omitempty"`
+}'''),
+    ('''	header := userMsgHeader{UserMsgLen: len(sendBuf)}''', '''	header := userMsgHeader{UserMsgLen: len(sendBuf)}
+	if fixed("fix-user-msg-target") {
+		header.Node = a.Name
+	}'''),
+    ('''	if header.UserMsgLen < 0 || header.UserMsgLen > maxUserMsgBytes {
+		return fmt.Errorf("user message length (%d) exceeds limit", header.UserMsgLen)
+	}''', '''	if header.UserMsgLen < 0 || header.UserMsgLen > maxUserMsgBytes {
+		return fmt.Errorf("user message length (%d) exceeds limit", header.UserMsgLen)
+	}
+	if fixed("fix-user-msg-target") && header.Node != "" && header.Node != m.config.Name {
+		return fmt.Errorf("user message for unexpected node %s", header.Node)
+	}'''),
 )

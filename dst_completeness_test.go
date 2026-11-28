@@ -34,10 +34,17 @@ func (c *cluster) detectBound() time.Duration {
 }
 
 // checkCompleteness enables losses (at most all but two machines) and
-// checks C6 for each.
-func (c *cluster) checkCompleteness(h *dsttest.Harness) {
+// checks C6 for each, if strict (no other faults may excuse a late
+// detection); either way C19's first half for each detected one.
+func (c *cluster) checkCompleteness(h *dsttest.Harness, strict bool) {
 	var losses []loss
 	h.OnLoss(func(m *dsttest.Machine) bool {
+		if c.spec.moving {
+			return false // a machine may host no node, or another one, later
+		}
+		if nd := c.byName[c.nameOf(m)]; nd != nil && !nd.foreign && nd.i < c.k.joinSeeds {
+			return false // a join seed: with all of them gone, no restarted node finds the cluster
+		}
 		left := 0
 		for _, n := range c.nodes {
 			if !n.m.Lost() {
@@ -48,6 +55,7 @@ func (c *cluster) checkCompleteness(h *dsttest.Harness) {
 	}, func(m *dsttest.Machine) {
 		nd := c.byName[c.nameOf(m)]
 		losses = append(losses, loss{nd, h.World().Now()})
+		c.lostAt[nd.name] = h.World().Now()
 		h.Logf("memberlist: %s lost for good", nd.name)
 		h.Sometimes("machine lost for good")
 	})
@@ -66,18 +74,16 @@ func (c *cluster) checkCompleteness(h *dsttest.Harness) {
 				err := c.detected(l)
 				if err == nil {
 					h.Logf("memberlist: %s's loss detected by every process in %v (bound %v)", l.nd.name, w.Since(l.at), d)
-					c.gone[l.nd.name] = w.Now()
-					for _, n := range c.running() {
-						if s, ok := n.ml.nodeMap[l.nd.name]; !ok || s.DeadOrLeft() {
-							c.notAlive[procKey{n.name, n.boot, l.nd.name}] = true
-						}
-					}
 					h.Sometimes("a lost machine detected by every process within D")
 					break
 				}
 				if w.Since(l.at) > d && c.unboundedFallback() {
 					h.Logf("memberlist: C6 not required: a TCP fallback dialed with no timeout (N5): %v", err)
 					h.Sometimes("C6 not required: a probe loop stalled on an unbounded dial (N5)")
+					break
+				}
+				if w.Since(l.at) > d && !strict {
+					h.Sometimes("C6 not required: other faults in the seed")
 					break
 				}
 				if w.Since(l.at) > d {
@@ -91,10 +97,21 @@ func (c *cluster) checkCompleteness(h *dsttest.Harness) {
 }
 
 // detected checks one loss: every running process that started before it
-// holds the lost node dead, left or not at all.
+// holds the lost node dead, left or not at all. A process is excused if
+// its machine was paused since, or is slow (it stalls), or its probe loop
+// waits on an unbounded dial (N5): each delays its own probes, which are
+// all detection needs. Other faults only make probes of the lost node
+// fail sooner.
 func (c *cluster) detected(l loss) error {
+	now := c.h.World().Now()
 	for _, n := range c.running() {
 		if !n.started.Before(l.at) {
+			continue
+		}
+		if overlaps(n.m.Pauses(), l.at, now) || n.m.Slow() || n.agent.unbounded {
+			if s, ok := n.ml.nodeMap[l.nd.name]; ok && !s.DeadOrLeft() {
+				c.h.Sometimes("C6 excused for a process paused, slow or stalled since the loss")
+			}
 			continue
 		}
 		if s, ok := n.ml.nodeMap[l.nd.name]; ok && !s.DeadOrLeft() {
@@ -123,4 +140,19 @@ func (c *cluster) unboundedFallback() bool {
 		}
 	}
 	return false
+}
+
+// allDetected reports whether every running process that started before
+// name was lost holds it dead, left or not at all: C6's detection, with no
+// process excused (C19's premise).
+func (c *cluster) allDetected(name string, at time.Time) bool {
+	for _, n := range c.running() {
+		if !n.started.Before(at) {
+			continue
+		}
+		if s, ok := n.ml.nodeMap[name]; ok && !s.DeadOrLeft() {
+			return false
+		}
+	}
+	return true
 }

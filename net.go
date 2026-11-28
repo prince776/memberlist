@@ -185,6 +185,9 @@ type pushPullHeader struct {
 // userMsgHeader is used to encapsulate a userMsg
 type userMsgHeader struct {
 	UserMsgLen int // Encodes the byte lengh of user state
+	// Node is the target's name, with N4's candidate fix: the receiver
+	// drops a message for another node (one at an address it has left).
+	Node string `codec:",omitempty"`
 }
 
 // pushNodeState is used for pushPullReq when we are
@@ -1023,6 +1026,9 @@ func (m *Memberlist) sendUserMsg(a Address, sendBuf []byte) error {
 	}
 
 	header := userMsgHeader{UserMsgLen: len(sendBuf)}
+	if fixed("fix-user-msg-target") {
+		header.Node = a.Name
+	}
 	hd := codec.MsgpackHandle{}
 	hd.TimeNotBuiltin = !m.config.MsgpackUseNewTimeFormat
 
@@ -1443,6 +1449,9 @@ func (m *Memberlist) readUserMsg(bufConn io.Reader, dec *codec.Decoder) error {
 
 	if header.UserMsgLen < 0 || header.UserMsgLen > maxUserMsgBytes {
 		return fmt.Errorf("user message length (%d) exceeds limit", header.UserMsgLen)
+	}
+	if fixed("fix-user-msg-target") && header.Node != "" && header.Node != m.config.Name {
+		return fmt.Errorf("user message for unexpected node %s", header.Node)
 	}
 
 	// Read the user message into a buffer

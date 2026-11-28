@@ -252,8 +252,11 @@ type cluster struct {
 
 	// C19: lost nodes every process had detected, and which processes
 	// have held one of them not alive since.
+	lostAt   map[string]time.Time
 	gone     map[string]time.Time
 	notAlive map[procKey]bool
+	// notAliveEarly: likewise, before every process detected the loss.
+	notAliveEarly map[procKey]bool
 
 	reaped map[procKey]bool           // C18: entries a process reaped (dead, then forgotten)
 	tenant map[*dsttest.Machine]*node // moving: the node each machine hosts (nil: a spare)
@@ -293,7 +296,7 @@ func newCluster(h *dsttest.Harness, spec clusterSpec) *cluster {
 	}
 	c := &cluster{h: h, spec: spec, k: drawKnobs(h, spec, n+foreign), byName: map[string]*node{}, leftAt: map[string]uint32{}, last: map[procKey]view{},
 		leaves: map[string]map[uint32][]int{}, writes: map[string]write{}, msgs: map[string]*sent{}, pendingUpdates: map[*agent]time.Time{}, start: h.World().Now(), maxInc: map[string]uint32{}, c13Relaxed: map[*agent]bool{},
-		gone: map[string]time.Time{}, notAlive: map[procKey]bool{}, reaped: map[procKey]bool{}, tenant: map[*dsttest.Machine]*node{}, wasAt: map[string][]string{}}
+		lostAt: map[string]time.Time{}, gone: map[string]time.Time{}, notAlive: map[procKey]bool{}, notAliveEarly: map[procKey]bool{}, reaped: map[procKey]bool{}, tenant: map[*dsttest.Machine]*node{}, wasAt: map[string][]string{}}
 	c.fUpdate, c.fWrites, c.fMessages, c.fLeave = h.Feature("meta updates"), h.Feature("user writes"), h.Feature("messages"), h.Feature("leaves")
 	h.Logf("memberlist: %d nodes (%d foreign), %v", n, foreign, c.k)
 	if probe := c.k.config(nil, "x", "10.0.0.1", 0); probe.ProbeTimeout == c.k.rtt99 {

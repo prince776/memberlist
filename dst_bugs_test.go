@@ -87,7 +87,7 @@ func TestDSTChecksCatchBugs(t *testing.T) {
 				cl.runFor = o.FaultPhase + o.RecoveryPhase
 				cl.checkConvergence(h)
 				if o.Faults.Loss {
-					cl.checkCompleteness(h)
+					cl.checkCompleteness(h, true)
 				}
 				h.Final("C14: reliable messages delivered", func(*dst.World) error { return cl.checkDelivery(h) })
 				h.Final("C8: strict accuracy inside the envelope", cl.checkAccuracy)

@@ -348,6 +348,9 @@ func (c *cluster) checkRevival(k procKey, who string, s *nodeState, ok bool) {
 		if o := c.byName[k.observer]; o != nil {
 			grace += pausedFor(o.m.Pauses(), gone.Add(-conf.TCPTimeout), now)
 		}
+		if os.Getenv("DST_TRACE_C19") != "" {
+			c.h.Logf("memberlist: C19 trace: %s's revival of %s %v after the detection, grace %v", who, k.subject, now.Sub(gone), grace)
+		}
 		if now.Sub(gone) <= grace && !dstbugs.Bug("harness-no-c19-grace") {
 			c.h.Logf("memberlist: C19 grace: %s holds %s %s again %v after every process detected its loss (grace %v)", who, k.subject, s.State.metricsString(), now.Sub(gone), grace)
 			c.h.Sometimes("C19 not required: state sent before the detection arrived after it")

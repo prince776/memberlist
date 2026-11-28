@@ -3,6 +3,7 @@ package memberlist
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/prince776/go-dst-kit/dst"
@@ -85,6 +86,10 @@ const (
 
 // failf records a violation of check k (the first one counts).
 func (c *cluster) failf(k check, format string, args ...any) {
+	if v := os.Getenv("DST_TRACE_NOFAIL"); v != "" && checkName[k] != "" && strings.HasPrefix(checkName[k], v+" ") {
+		c.h.Logf("memberlist: DST_TRACE_NOFAIL: %s: %s", checkName[k], fmt.Sprintf(format, args...))
+		return // a trace: see how a failure goes on
+	}
 	if c.viol[k] == nil {
 		c.viol[k] = fmt.Errorf(format, args...)
 	}

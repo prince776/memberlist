@@ -2243,3 +2243,103 @@ Round 2 was paused at the usage limit, before its full runs.
      against 1.3s per small one;
   3. the two plant runs and the cells;
   4. the round-2 table and the rescore.
+
+## 21. Round 3: guided exploration (in progress)
+
+The method is go-dst-kit's `docs/guided-exploration.md` (main a48f3be).
+The steps: signals first, then a guided no-plant control with every fix
+on, then the five weak plants plain against guided. The fifth plant,
+`merge-ignores-dead-self`, is also #311's.
+
+### Signals (`dst_signals_test.go`)
+
+None of the signals schedules anything: no goroutine, no World call.
+Seeds replay unchanged; hunt seed 292 still runs in 144,455 steps.
+- **Log templates as markers:** memberlist's INFO, WARN and ERR lines.
+  - The node's own name stays as SELF, so "Refuting a suspect message
+    (from: SELF)" is a merge's suspicion of the receiver itself.
+  - Other names, addresses, numbers and a meta's bytes are generic.
+  - `TestLogTemplate` covers the templates, and was hand-broken once by
+    dropping SELF.
+- **#311's progress quantity:** the longest a running process has held a
+  running node's current process dead, in ms. It is computed at most
+  every 10ms of simulated time.
+- **An abstract state:** how many running processes hold some member
+  suspect, dead, or not at all, and how many machines are down, each
+  capped at 3.
+- **#259's quantity:** round 2's push-pull handlers at one node.
+
+Over 200 hunt-mix seeds (`TestDSTSignals`):
+
+| Signal | Spread |
+|---|---|
+| Markers, by share of seeds | 16 under 1%, 89 at 1–9%, 74 at 10–49%, 26 at 50–99% |
+| Abstract states | 255, mostly reached by 1 to 29 seeds each |
+| #311's longest stale death, per seed | p50 1.5s, p90 3.3s, max 4.0s |
+| Push-pull handlers at one node, per seed | p50 1, p90 4, p99 12, max 16 |
+
+The rare situations asked about already had markers:
+- a merge refused: "a member refused a foreign join", 13%;
+- a key rotated (encryption on): "config: key rotation", 8%;
+- a reclaim: "a name reclaimed at a new address", 6%.
+
+### The guided control (`TestDSTGuided`, cell `none`)
+
+Every fix on, the hunt's mix, KeepGoing on. Each control is two
+explorations of 500 runs, from first seeds 1 and 501.
+
+| Control | Failures | Find | Classified |
+|---|---|---|---|
+| 1 | 1 (first seed 501, run 165) | `556/@102072:4986668350477282450!`, a struck fork via a state | **a model gap, C19's detection premise** (below) |
+| 2 | 1 (first seed 1, run 44) | `10/@60:2612478754707301304!`, a struck fork via a pair | **a model gap, C8's run-wide links** (below) |
+| 3 | 1 (first seed 1, run 392) | `55/@8126:909192587830676872/@8554:4038506506134449876`, a fork via a state, no strike | **#312's mechanism**, a chained revival; awaiting a decision |
+
+Each control after a fix explores differently: the fix changes results,
+so it changes the forks chosen. The plain 1,000-seed hunt with every fix
+on hit none of the three.
+
+- **C19's detection premise (control 1):**
+  - *What happened:* every process held 10.0.0.4 dead at incarnation
+    4 when its machine was lost, but its last refutation was at 6. An
+    alive at 6 still in flight was taken after the "detection" and
+    passed on, as memberlist's rules say.
+  - *The fix:* a detection counts only at the lost process's own last
+    incarnation or above. A process that forgot the node counts by the
+    dead it held before.
+  - *The proof:* `TestC19DetectionAtLostIncarnation` passes, and fails
+    with `harness-c19-any-dead`. C19's plants are still caught.
+- **C8's run-wide links (control 2):**
+  - *What happened:* node3's links from 10.0.0.3 were 126–136ms slow,
+    against a ProbeTimeout of about 100ms. node3 had moved to 10.0.0.1
+    by the end, where the Final computes the model, so the model saw no
+    slow link and expected no false death.
+  - *The fix:* the run-wide model takes the worst link over every pair
+    of addresses two nodes ran at, and the slowness of a node's earlier
+    machines.
+  - *The proof:* `TestC8LinksOfMovedNode` passes, and fails with
+    `harness-c8-current-links`. C8's plants are still caught.
+  - Found with `DST_TRACE_C8`: both machines' goroutines
+    (`Machine.Waiting`) and links at each declaration.
+- **A chained revival (control 3), #312's mechanism:**
+  - *What happened, step by step:*
+    1. node5's process left at incarnation 1, and its machine was lost.
+    2. node3 resumed from a long pause: it reaped node5, which
+       completed the detection. It then merged node5's own queued
+       streams, sent before the loss: in flight, within C19's grace.
+    3. node1, which had reaped node5 too, learned it alive from node3,
+       404ms after the detection against a 260ms grace.
+  - *How long it lasted:* traced with `DST_TRACE_NOFAIL=C19`, the ghost
+    reached two more processes. All of them suspected it by 7.3s, and the
+    last forgot it at 14.6s: one cycle.
+  - Memberlist keeps no tombstone after a reap, so it can't refuse an
+    alive at the incarnation it reaped. #312's symptom is the ghost
+    persisting.
+
+### The run-wide models, audited (C8, C19)
+
+| Model | Has | Lacks |
+|---|---|---|
+| C8's envelope | per-address links and machines; the accused's and suspecter's pauses and disk stalls in the window; the TCP-only transport's packet delay; a dead carried by a join with push-pull off (§20) | a third party's pause delaying an indirect probe; a backlog released by a resume |
+| C19's grace: TCPTimeout + λ·GossipInterval + the slowest link + the observer's pauses | the parts in its formula | a stream queued at a paused receiver, from the sender's side; the TCP-only transport's two timeouts per packet; slow machines' stalls; chains from a graced revival (control 3) |
+
+Each missing term waits for a find that needs it.

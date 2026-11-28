@@ -1976,6 +1976,74 @@ Each plant ran 20 seeds (`merge-ignores-dead-self` 100) with KeepGoing. Every fa
 
 Weak against this budget: `merge-ignores-dead-self` (2 of 100, by C5 both times), `reclaim-ignores-state` and `reliable-drops-tail` (2 of 20). Their 100-seed cells are in the combined run below.
 
+
+### Results on go-dst-kit main abface0 (2026-11-29)
+
+One at a time, at GOMAXPROCS=4:
+- **Cells 1** (18 plant cells): 7:24.
+- **Cells 2** (8 plant cells and 9 fix-off cells): 12:55.
+- **The hunt:** 1,000 seeds with every fix on, 16:05.
+
+The counts in both cell runs match the day before, at 4ed2672, exactly. Each cell stops at its 5th failure or after 100 seeds; these counts stand as the plant table on the new seeds.
+
+| Cell | Ran | Failed | First | Caught by |
+|---|---|---|---|---|
+| alive-equal-inc | 25 | 24 | 1 | C1=24 |
+| suspect-self | 25 | 20 | 1 | C2=20 |
+| refute-no-bump | 25 | 22 | 1 | C3=22 |
+| pushpull-skips-new | 25 | 7 | 1 | C19=1; C5=6 |
+| dead-as-left | 25 | 5 | 2 | C4=5 |
+| confirm-stops-timer | 75 | 8 | 9 | C5=3; C6=5 |
+| pushpull-revives-dead | 50 | 5 | 1 | C19=5 |
+| late-silent-suspicion | 50 | 15 | 1 | C19=15 |
+| merge-ignores-dead-self | 100 | 1 | 89 | C18=1 |
+| meta-truncated | 75 | 8 | 27 | C19=1; C5=7 |
+| reclaim-ignores-state | 100 | 4 | 19 | C1=2; C23=2 |
+| suspicion-early | 25 | 18 | 1 | C7=18 |
+| false-deaths | 50 | 10 | 5 | C18=5; C8=5 |
+| join-on-suspect | 25 | 18 | 1 | C9=18 |
+| merge-bumps-inc | 25 | 8 | 1 | C10=4; C19=3; C5=1 |
+| pushpull-no-userstate | 25 | 10 | 1 | C11=10 |
+| leave-stale-inc | 25 | 13 | 1 | C12=13 |
+| update-stale-inc | 25 | 11 | 1 | C13=11 |
+| reliable-acks-undelivered | 25 | 10 | 6 | C14=10 |
+| ack-any-seq | 25 | 11 | 3 | C15=11 |
+| join-counts-failures | 100 | 7 | 14 | C16=6; C5=1 |
+| merge-ignores-refusal | 100 | 1 | 16 | C5=1 |
+| pushpull-handler-leaks | 25 | 5 | 4 | C24=5 |
+| fallback-never | 25 | 22 | 1 | C25=22 |
+| alive-delegate-ignored | 50 | 8 | 11 | C26=8 |
+| keyring-keeps-removed | 100 | 4 | 27 | C22=4 |
+| fix-off:fix-random-seq | 100 | 0 |  |  |
+| fix-off:fix-node-state | 25 | 25 | 1 | C21=25 |
+| fix-off:fix-merge-refusal | 100 | 6 | 14 | C16=6 |
+| fix-off:fix-fallback-deadline | 25 | 22 | 1 | C17=22 |
+| fix-off:fix-join-after-leave | 25 | 13 | 1 | C20=13 |
+| fix-off:fix-retry-self-inc | 100 | 0 |  |  |
+| fix-off:fix-user-msg-target | 100 | 1 | 63 | C14=1 |
+| fix-off:fix-meta-fits-packet | 100 | 0 |  |  |
+| fix-off:fix-join-in-flight | 25 | 6 | 1 | C27=6 |
+
+Weak against the 100-seed budget:
+- `merge-ignores-dead-self`: 1, by C18.
+- `merge-ignores-refusal`: 1, by C5. A13's alive gate takes half the foreign seeds, so only about 1 seed in 8 reaches the MergeDelegate path.
+- `reclaim-ignores-state` and `keyring-keeps-removed`: 4 each.
+- `fix-off:user-msg-target`: 1.
+
+No natural hit: `fix-off:random-seq` (S4, scripted only), `fix-off:retry-self-inc` (S2/S3, even with R6's re-tag) and `fix-off:meta-fits-packet` (N6 needs big state, the 512-byte buffer and an UpdateNode drawn together). Each of these has a scripted test that fails upstream.
+
+**The hunt, 1,000 seeds (every fix on): 8 failures, all past seed 291** (the first 300 pass, as before). Classified, before any fix:
+- **A harness label, fixed:** C18's diagnosis said "forgotten" of a process that never knew the node: deadNode and suspectNode run the hook for unknown nodes too. Seeds 683, 716 and 767 are C5 failures, not C18. The C5 and C18 messages now say how each missing member is held; in all seven it is "unknown".
+- **Seeds 504 and 780, likely S5, by design:** no agent, push-pull on, TCP-only. A process and the rest of the cluster have each forgotten the other (780: node2 knows only itself), and memberlist doesn't re-merge a split without a rejoin. D4's relaxation knows only partitions longer than its limit; this split came from the TCP-only transport's blocked writes and false deaths. The proposal is to recognize a mutual split from the state.
+- **Seeds 683, 716, 767, 919 and 982, the check promising more than memberlist:** push-pull off, agent on. The observer doesn't hold the member at all.
+  - In 683, 716 and 767 it never learned the member: its join push-pull and the member's gossiped alive both missed it.
+  - In 919 and 982 it held the member dead and reaped it.
+  - Without push-pull nothing syncs a full membership. The agent reconnects only the members a process marked failed; 982 is a moving seed, whose failed address is the old one. 982 also shows N2: an observer at incarnation 5 for node7, whose process says 3.
+  - A3's design counted C5 failing with push-pull off as #311's symptom. #311 is "nodes see live ones as dead", but here they don't hold them at all. The proposal: with push-pull off, a member a process doesn't hold is counted, not failed, as the incarnation residue already is. A held stale death stays C18 (#311).
+- **Seed 292 (C8), not yet classified:** push-pull off, a join storm, one seed.
+
+**Upstream's suite** at this commit, in Docker (`golang:1.25`, `-skip '^TestDST'`): `ok` in 41s.
+
 ### Where it paused (2026-11-28)
 
 Round 2 was paused at the usage limit, before its full runs.

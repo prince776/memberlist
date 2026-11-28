@@ -45,6 +45,8 @@ package memberlist
 import (
 	"fmt"
 	"math"
+	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -97,6 +99,9 @@ func (c *cluster) onDeclared(a *agent, name string, inc uint32, conf, k int, ela
 		c.h.Sometimes("a shut-down process's suspicion timed out")
 		return
 	}
+	if os.Getenv("DST_TRACE_C8") != "" {
+		c.h.Logf("memberlist: C8 trace: %s declared %s dead; %s: %v; %s: %v; slow %v %v; links %+v %+v; ips %s %s", a.nd.name, name, name, nd.m.Waiting(), a.nd.name, a.nd.m.Waiting(), nd.m.Slow(), a.nd.m.Slow(), c.h.Link(a.nd.ip, nd.ip), c.h.Link(nd.ip, a.nd.ip), a.nd.ip, nd.ip)
+	}
 	conf0 := c.k.config(nil, "x", "10.0.0.1", 0)
 	c.declared = append(c.declared, declaration{
 		at: c.h.World().Now(), suspecter: a.nd.name, accused: name,
@@ -146,6 +151,20 @@ func (c *cluster) model(recovery bool) probeModel {
 		l := h.Link(a.ip, b.ip)
 		if recovery {
 			l.Loss, l.UDPBlocked = 0, false
+			return l
+		}
+		// Over the run, a node that moved used its earlier machines'
+		// links too: the worst of every pair of addresses (round 3's
+		// guided control, path 10/@60:2612478754707301304!: node3's
+		// links from 10.0.0.3 were slow, and it ended at 10.0.0.1).
+		if dstbugs.Bug("harness-c8-current-links") {
+			return l
+		}
+		for _, x := range c.addrsOf(a) {
+			for _, y := range c.addrsOf(b) {
+				o := h.Link(x, y)
+				l.Extra, l.Loss, l.UDPBlocked = max(l.Extra, o.Extra), max(l.Loss, o.Loss), l.UDPBlocked || o.UDPBlocked
+			}
 		}
 		return l
 	}
@@ -195,7 +214,7 @@ func (c *cluster) model(recovery bool) probeModel {
 		return math.Min(1, sum*math.Exp(-y))
 	}
 	stall := func(a *node, budget time.Duration) float64 { // a stall of a outlasts budget
-		if !a.m.Slow() || sw.SlowStall <= 0 {
+		if !c.wasSlow(a, recovery) || sw.SlowStall <= 0 {
 			return 0
 		}
 		budget = max(budget, 0)
@@ -427,4 +446,27 @@ func (c *cluster) suspectedAtEnd() float64 {
 	}
 	last := c.minSuspicion() * time.Duration(max(1, conf.SuspicionMaxTimeoutMult))
 	return rate * last.Seconds()
+}
+
+// addrsOf is every address a node has run at: the ones it left, then
+// its current one.
+func (c *cluster) addrsOf(n *node) []string {
+	return append(slices.Clone(c.wasAt[n.name]), n.ip)
+}
+
+// wasSlow reports whether a node's machine is slow, or (over the run, not
+// in recovery) any machine it ran on was.
+func (c *cluster) wasSlow(n *node, recovery bool) bool {
+	if n.m.Slow() {
+		return true
+	}
+	if recovery || dstbugs.Bug("harness-c8-current-links") {
+		return false
+	}
+	for m := range c.tenant {
+		if slices.Contains(c.wasAt[n.name], m.Name()) && m.Slow() {
+			return true
+		}
+	}
+	return false
 }

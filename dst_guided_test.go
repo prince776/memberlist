@@ -125,37 +125,60 @@ func truncate(s string, n int) string {
 	return s
 }
 
+// replayGuidedFind replays one of the guided control's paths with every
+// fix on, plus the switch extra, and reports whether check failed.
+func replayGuidedFind(t *testing.T, path, extra, check string) bool {
+	t.Helper()
+	p, err := dsttest.ParsePath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sw := strings.Join(combinedFixes, ",")
+	if extra != "" {
+		sw += "," + extra
+	}
+	defer setSwitches(sw)()
+	combinedLarge = combinedHuntLarge
+	defer func() { combinedLarge = 0 }()
+	o := combinedOpts()
+	r := dsttest.RunPath(p, o, combinedSetup(o), nil)
+	if r.Err != nil && checkOf(r.Err) != check {
+		t.Errorf("%s +%q: failed another check: %v", path, extra, r.Err)
+	}
+	return r.Err != nil && checkOf(r.Err) == check
+}
+
 // Verifies: C19's premise counts a detection only at the lost process's
 // own last incarnation or above, so an alive at a higher incarnation
 // still in flight when every process held the node dead at a lower one,
 // taken and passed on as memberlist's rules say, is no revival (round 3's
-// guided control: path 556/@102072:4986668350477282450!, every process
-// held 10.0.0.4 dead at 4, its last refutation was at 6).
+// guided control: every process held 10.0.0.4 dead at 4, its last
+// refutation was at 6).
 // Fails if: the replay fails C19 with the premise as built, or passes with
 // the premise before round 3 (harness-c19-any-dead), which would mean the
 // path no longer reaches the situation.
 func TestC19DetectionAtLostIncarnation(t *testing.T) {
-	p, err := dsttest.ParsePath("556/@102072:4986668350477282450!")
-	if err != nil {
-		t.Fatal(err)
+	const path = "556/@102072:4986668350477282450!"
+	if replayGuidedFind(t, path, "", "C19") {
+		t.Error("C19 fails with the premise as built")
 	}
-	defer func() { combinedLarge = 0 }()
-	for _, c := range []struct {
-		extra    string
-		wantFail bool
-	}{{"", false}, {"harness-c19-any-dead", true}} {
-		sw := strings.Join(combinedFixes, ",")
-		if c.extra != "" {
-			sw += "," + c.extra
-		}
-		restore := setSwitches(sw)
-		combinedLarge = combinedHuntLarge
-		o := combinedOpts()
-		r := dsttest.RunPath(p, o, combinedSetup(o), nil)
-		restore()
-		failed := r.Err != nil && checkOf(r.Err) == "C19"
-		if failed != c.wantFail {
-			t.Errorf("switches +%q: C19 failed %v, want %v (err: %v)", c.extra, failed, c.wantFail, r.Err)
-		}
+	if !replayGuidedFind(t, path, "harness-c19-any-dead", "C19") {
+		t.Error("C19 passes with the old premise: the path no longer reaches the situation")
+	}
+}
+
+// Verifies: C8's envelope over the run counts the links and machines of
+// every address a node ran at, not only its last (round 3's guided
+// control: node3's links from 10.0.0.3 were 126-136ms slow, and it ended
+// at 10.0.0.1, so a model of the last addresses expected no false death).
+// Fails if: the replay fails C8 as built, or passes with the model of the
+// last addresses only (harness-c8-current-links).
+func TestC8LinksOfMovedNode(t *testing.T) {
+	const path = "10/@60:2612478754707301304!"
+	if replayGuidedFind(t, path, "", "C8") {
+		t.Error("C8 fails with every address's links counted")
+	}
+	if !replayGuidedFind(t, path, "harness-c8-current-links", "C8") {
+		t.Error("C8 passes with the last addresses only: the path no longer reaches the situation")
 	}
 }

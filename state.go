@@ -1047,6 +1047,7 @@ func (m *Memberlist) refute(me *nodeState, accusedInc uint32) {
 // aliveNode is invoked by the network layer when we get a message about a
 // live node.
 func (m *Memberlist) aliveNode(a *alive, notify dst.Chan[struct{}], bootstrap bool) {
+	defer m.flushEvents() // after the unlock (S10's fix-s10-unlock)
 	m.nodeLock.Lock()
 	defer m.nodeLock.Unlock()
 	defer m.dstChanged(a.Node)
@@ -1253,11 +1254,11 @@ func (m *Memberlist) aliveNode(a *alive, notify dst.Chan[struct{}], bootstrap bo
 	if m.config.Events != nil {
 		if oldState == StateDead || oldState == StateLeft || bug("join-on-suspect") && oldState == StateSuspect {
 			// if Dead/Left -> Alive, notify of join
-			m.config.Events.NotifyJoin(&state.Node)
+			m.notifyEvent(NodeJoin, &state.Node)
 
 		} else if !bytes.Equal(oldMeta, state.Meta) {
 			// if Meta changed, trigger an update notification
-			m.config.Events.NotifyUpdate(&state.Node)
+			m.notifyEvent(NodeUpdate, &state.Node)
 		}
 	}
 }
@@ -1360,6 +1361,7 @@ func (m *Memberlist) suspectNode(s *suspect) {
 // deadNode is invoked by the network layer when we get a message
 // about a dead node
 func (m *Memberlist) deadNode(d *dead) {
+	defer m.flushEvents() // after the unlock (S10's fix-s10-unlock)
 	m.nodeLock.Lock()
 	defer m.nodeLock.Unlock()
 	defer m.dstChanged(d.Node)
@@ -1415,7 +1417,7 @@ func (m *Memberlist) deadNode(d *dead) {
 
 	// Notify of death
 	if m.config.Events != nil {
-		m.config.Events.NotifyLeave(&state.Node)
+		m.notifyEvent(NodeLeave, &state.Node)
 	}
 }
 

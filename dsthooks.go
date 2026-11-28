@@ -19,6 +19,8 @@ type dstHooks struct {
 	// dialed runs in sendUserMsg (SendReliable) once the connection is
 	// made, before anything is written.
 	dialed func(m *Memberlist)
+	// notifying runs just before an event is handed to the EventDelegate.
+	notifying func(m *Memberlist, t NodeEventType, n *Node)
 }
 
 func (m *Memberlist) dstChanged(name string) {
@@ -42,5 +44,11 @@ func (m *Memberlist) dstDeclared(name string, inc uint32, confirmations, k int, 
 func (m *Memberlist) dstDialed() {
 	if h := m.config.dstHooks; h != nil && h.dialed != nil {
 		h.dialed(m)
+	}
+}
+
+func (m *Memberlist) dstNotifying(t NodeEventType, n *Node) {
+	if h := m.config.dstHooks; h != nil && h.notifying != nil {
+		h.notifying(m, t, n)
 	}
 }

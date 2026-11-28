@@ -195,11 +195,11 @@ type cluster struct {
 	msgs           map[string]*sent            // C14: every message sent
 	pendingUpdates map[*agent]time.Time        // C13: UpdateNode calls in progress
 
-	declared []declaration     // C8: every suspicion that timed out
-	maxInc   map[string]uint32 // C10: the highest incarnation any process of a node held for itself
-	c13Relaxed map[*agent]bool // UpdateNode calls of dead processes counted
-	start    time.Time         // the run's start (true time)
-	runFor   time.Duration     // fault and recovery phases (C8's envelope)
+	declared   []declaration     // C8: every suspicion that timed out
+	maxInc     map[string]uint32 // C10: the highest incarnation any process of a node held for itself
+	c13Relaxed map[*agent]bool   // UpdateNode calls of dead processes counted
+	start      time.Time         // the run's start (true time)
+	runFor     time.Duration     // fault and recovery phases (C8's envelope)
 
 	fUpdate, fWrites, fMessages, fLeave bool // workload features
 }

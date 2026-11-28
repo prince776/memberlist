@@ -501,17 +501,36 @@ memberlist's own tests only.
     Shutdown on 10 of 10, nothing wedges, and the test fails as it
     should. In the sweeps, nodeLock is never held blocked, by
     construction: the harness's EventDelegate is a direct call.
-  - *Candidate fixes (after the confirmation baseline, each behind a
-    switch):*
-    - (a) Shutdown stops the suspicion timers and waits for in-flight
-      packet and stream handlers before it returns.
-    - (b) Events are queued under the lock and delivered after the
-      unlock.
+  - *Candidate fixes* (`dstfixes.go`, each behind a switch; the default
+    build delivers events exactly as upstream). `TestEventAfterShutdownWedgesNodeLock`
+    runs each in two scenarios, 10 seeds each. *Natural* is the one
+    above. *Forced* forces the check-then-act race: the NotifyLeave(B)
+    delivery itself, at a `notifying` hook past any check, starts A's
+    Shutdown, waits until it has begun, then delivers.
 
-    Checking hasShutdown at the Notify sites only narrows the window: it
-    is check-then-act, and a handler that passed the check still blocks.
-    Each candidate will be hand-broken against the test with that race
-    forced, and the one that holds kept.
+    | Switch | What | Natural | Forced |
+    |---|---|---|---|
+    | (upstream) | | wedges 10/10 | wedges 10/10 |
+    | `fix-s10-check` | skip an event once Shutdown has begun (atomic check at the site) | holds | **wedges 10/10**: a delivery past the check still blocks |
+    | `fix-s10-lock` (the coordinator's (a)) | Shutdown sets `closing` under nodeLock; every delivery checks it under nodeLock | holds | holds |
+    | `fix-s10-unlock` (b) | queue under nodeLock, deliver after the unlock, in order, under an event lock of its own | holds | holds |
+
+    Hand-broken:
+    - `closing` set outside the lock: the forced race wedges, 10/10.
+    - `unlock` delivering in place: both scenarios wedge, 10/10.
+  - *The one to keep: `fix-s10-lock`.*
+    - (a) needs no wait on handlers. The node lock already serializes the
+      flag with every delivery. A delivery in progress holds the lock, so
+      Shutdown returns only after it, while the reader is still running,
+      and none starts after it. Nothing is left blocked.
+    - (b) frees the node lock, but a delivery to a stopped reader still
+      blocks its goroutine for good, and every later delivery queues
+      behind it on the event lock. It leaks goroutines instead of
+      hanging the API.
+    - (a)'s cost: a Shutdown called from inside an event callback would
+      block on the node lock. memberlist's EventDelegate doc already
+      calls delegates under its lock, so a callback calling Shutdown
+      deadlocks upstream too.
 - **N2 (documented-shape limitation):** incarnations aren't persisted. A
   new process that leaves before it caught up with its predecessor's
   incarnation can be overridden by the predecessor's alive, still in
@@ -750,7 +769,7 @@ that fails upstream and a candidate fix or a plan for one:
 |---|---|---|---|
 | S4 | an ack for a restarted node's previous process completes its new process's probe of another node | bug | `TestStaleAckAfterRestart`; fix `fix-random-seq` |
 | S7 | SendReliable returns nil for messages the receiver drops (one read deadline of TCPTimeout from accept) | doc/contract mismatch, real loss | `TestReliableLostAfterStall`; fix `fix-reliable-ack` |
-| S10 | events after Shutdown; with ChannelEventDelegate and a reader that stops at Shutdown, the node lock stays held | bug (leak, hang) | `TestEventAfterShutdownWedgesNodeLock`; fixes (a) and (b) to build and hand-break |
+| S10 | events after Shutdown; with ChannelEventDelegate and a reader that stops at Shutdown, the node lock stays held | bug (leak, hang) | `TestEventAfterShutdownWedgesNodeLock`; fix `fix-s10-lock` holds under the forced race (the atomic check doesn't) |
 | N3 | GossipToTheDeadTime only helps while a dead broadcast is still queued | doc gap | baseline AgentOff seed 97 |
 
 Not findings: N2 (incarnations aren't persisted: a documented-shape

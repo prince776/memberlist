@@ -68,11 +68,17 @@ type Memberlist struct {
 	lowPriorityMsgQueue  *list.List
 	msgQueueLock         dst.Mutex
 
-	nodeLock   dst.RWMutex
-	nodes      []*nodeState          // Known nodes
-	nodeMap    map[string]*nodeState // Maps Node.Name -> NodeState
-	nodeTimers map[string]*suspicion // Maps Node.Name -> suspicion timer
-	awareness  *awareness
+	nodeLock dst.RWMutex
+	// S10's candidate fixes (dstfixes.go): closing is set under nodeLock
+	// by Shutdown; pendingEvents are queued under nodeLock and delivered
+	// under eventLock.
+	closing       bool
+	pendingEvents []NodeEvent
+	eventLock     dst.Mutex
+	nodes         []*nodeState          // Known nodes
+	nodeMap       map[string]*nodeState // Maps Node.Name -> NodeState
+	nodeTimers    map[string]*suspicion // Maps Node.Name -> suspicion timer
+	awareness     *awareness
 
 	tickerLock dst.Mutex
 	tickers    []*dst.Ticker
@@ -783,6 +789,12 @@ func (m *Memberlist) Shutdown() error {
 	// those I/O handlers might get stuck.
 	if err := m.transport.Shutdown(); err != nil {
 		m.logger.Printf("[ERR] Failed to shutdown transport: %v", err)
+	}
+
+	if bug("fix-s10-lock") {
+		m.nodeLock.Lock()
+		m.closing = true
+		m.nodeLock.Unlock()
 	}
 
 	// Now tear down everything else.

@@ -591,3 +591,38 @@ edit('net.go',
 			_, _ = conn.Write([]byte{1})
 		}'''),
 )
+
+# ---- S10: events after Shutdown; candidate fixes in dstfixes.go ----
+edit('memberlist.go',
+    ('''	nodeLock   dst.RWMutex
+''', '''	nodeLock   dst.RWMutex
+	// S10's candidate fixes (dstfixes.go): closing is set under nodeLock
+	// by Shutdown; pendingEvents are queued under nodeLock and delivered
+	// under eventLock.
+	closing       bool
+	pendingEvents []NodeEvent
+	eventLock     dst.Mutex
+'''),
+    ('''	// Now tear down everything else.
+	m.shutdown.Store(1)''', '''	if bug("fix-s10-lock") {
+		m.nodeLock.Lock()
+		m.closing = true
+		m.nodeLock.Unlock()
+	}
+
+	// Now tear down everything else.
+	m.shutdown.Store(1)'''),
+)
+edit('state.go',
+    ('''			m.config.Events.NotifyJoin(&state.Node)''', '''			m.notifyEvent(NodeJoin, &state.Node)'''),
+    ('''			m.config.Events.NotifyUpdate(&state.Node)''', '''			m.notifyEvent(NodeUpdate, &state.Node)'''),
+    ('''		m.config.Events.NotifyLeave(&state.Node)''', '''		m.notifyEvent(NodeLeave, &state.Node)'''),
+    ('''func (m *Memberlist) aliveNode(a *alive, notify dst.Chan[struct{}], bootstrap bool) {
+	m.nodeLock.Lock()''', '''func (m *Memberlist) aliveNode(a *alive, notify dst.Chan[struct{}], bootstrap bool) {
+	defer m.flushEvents() // after the unlock (S10's fix-s10-unlock)
+	m.nodeLock.Lock()'''),
+    ('''func (m *Memberlist) deadNode(d *dead) {
+	m.nodeLock.Lock()''', '''func (m *Memberlist) deadNode(d *dead) {
+	defer m.flushEvents() // after the unlock (S10's fix-s10-unlock)
+	m.nodeLock.Lock()'''),
+)

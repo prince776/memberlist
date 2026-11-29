@@ -1,6 +1,6 @@
 # Deterministic simulation testing of hashicorp/memberlist
 
-This fork (`prince776/memberlist`, branch `dst`) will run hashicorp/memberlist
+This fork (`prince776/memberlist`, branch `dst`) runs hashicorp/memberlist
 under [go-dst-kit](https://github.com/prince776/go-dst-kit): a whole cluster of
 real memberlist nodes, using the real `NetTransport` over simulated UDP and TCP,
 in one process, deterministically, under injected faults, every failing run
@@ -9,24 +9,82 @@ replayable from its seed.
 Base: upstream `master` at `5cd2c4b0fb09caea5de03aae1adb9c36374ef3e0`
 (2026-10-12, "Bump actions/upload-artifact (#385)").
 
-Status (2026-11-29): **round 2 done** (section 20): every plant caught, the 1,000-seed hunt with every fix on green, findings N6 and N7;
-baseline v2 is section 19, round 1 section 18. The first adoption concluded
-as below; its phases ran in order, each reviewed:
-1. Migration (section 3): upstream's suite is identical before and after
-   in Docker.
-2. Faults and checks (section 6): C1–C15, each caught by its own plant.
-3. The baseline (section 12): 1,800 seeds, no memberlist check failing.
-4. The blind benchmark (section 13).
+## Summary (2026-11-29: the adoption is concluded)
 
-Findings S4, S7, S10 and N3 (section 14), each with a failing test, a fix
-switch and an upstream draft (section 11, not posted). Future work and
-library proposals are in sections 15 and 16.
+**Rounds run, in order:**
+- the migration;
+- faults and checks, each check shown to fail on a plant;
+- the baseline (plain sweeps) and the blind benchmark;
+- round 1 and baseline v2, aimed at the benchmark's issues;
+- round 2: large clusters, key rollouts, the TCP-only transport, and a
+  1,000-seed hunt;
+- round 3, guided exploration (§21).
 
-Method, in order (raft's lessons): 1. migrate onto a World; 2. model the
-faults inside memberlist's contract; 3. tests and checks, each shown to fail on
-a bug planted for it; 4. a plain-exploration baseline with every failure
-classified. No guided exploration. Blind benchmark: memberlist's GitHub issues
-and PRs are not read until after the baseline.
+With every fix on, the 1,000-seed hunt is clean and every plant is
+caught. Nothing has been posted upstream.
+
+| # | Finding | Kind | Fails on upstream | Fix switch | Found by | Draft (§11) |
+|---|---|---|---|---|---|---|
+| S1 | `Node.State` is never maintained (a shadowed field): `Members()` and events say alive for left and dead nodes | bug | yes, always (`TestNodeStateInEvents`) | `fix-node-state` | reading the code; C21 in sweeps | no |
+| S2, S3 | a refutation racing UpdateNode or Leave makes the update vanish, or Leave silently not leave | bug | yes (`TestRefutationRacesUpdateAndLeave`, 5/5) | `fix-retry-self-inc` | reading the code; a scripted test (rare in sweeps) | no |
+| S4 | an ack for a restarted node's previous process completes its new process's probe of another node | bug | yes (`TestStaleAckAfterRestart`, 10/10) | `fix-random-seq` | baseline, plain | yes |
+| S6 | `Members()` and `LocalNode()` return pointers memberlist later rewrites: a data race (#306) | bug | yes, `-race` on the real World (`TestMembersRace`) | `fix-copy-nodes` | reading the code; the race detector | no (it is #306) |
+| S7 | `SendReliable` returns nil for messages the receiver drops, against "delivery is guaranteed" | contract mismatch, real loss | yes (`TestReliableLostAfterStall`, 10/10) | `fix-reliable-ack` | baseline, plain (251 losses) | yes |
+| S10 | events after Shutdown, under the node lock: with a stopped `ChannelEventDelegate` reader, the lock stays held | bug (leak, hang) | yes (`TestEventAfterShutdownWedgesNodeLock`, 10/10) | `fix-s10-lock` | baseline, plain | yes |
+| N3 | `GossipToTheDeadTime` helps only while a dead message is still queued | doc gap | a baseline scenario | doc fix | baseline, plain | yes |
+| N4 | a reliable message to a node's old address reaches whoever holds that address now | bug | yes (`TestUserMessageToReusedAddress`) | `fix-user-msg-target` | round 1, plain (the moving class) | yes |
+| N5 | a probe's TCP fallback can dial with no timeout, stalling the probe loop (#149's neighbour) | bug | yes (`TestFallbackDialWithoutTimeout`) | `fix-fallback-deadline` | round 1, plain (#149's configs) | yes |
+| N6 | a meta no gossip packet holds: UpdateNode waits for good; accepted at Create, every alive of the node (its refutations too) spreads by push-pull alone, and never with push-pull off | bug | yes (`TestUpdateNodeMetaTooLargeForPacket`; `TestN6CreatePath`) | `fix-meta-fits-packet` (UpdateNode and Create) | UpdateNode: baseline v2, plain. Create: **guided only** (the join flood) | yes |
+| N7 | a Join or push-pull under way at Shutdown pushes the shut-down instance's stale state | bug | yes (`TestJoinInFlightAfterShutdown`, 5/5) | `fix-join-in-flight` | round 2 hunt, plain | yes |
+| N2 | incarnations aren't persisted: with push-pull off, observers keep a restarted node's old metadata indefinitely (seed 37) | design limit, user-visible | yes (join-flood seeds) | none: masked, counted | round 3, plain (the join flood) | yes |
+| #132 | a MergeDelegate's refusal leaves the joiner believing it joined | bug (open issue) | yes (`fix-off:merge-refusal`, C16) | `fix-merge-refusal` | round 1, targeted | it is #132 |
+| #149 | ProbeTimeout ≥ ProbeInterval leaves the TCP fallback no time | bug (open issue) | yes (C17) | `fix-fallback-deadline` | round 1, targeted | it is #149 |
+| #217, #140 | Join after Leave on the same instance (a contract proposed by us) | contract (open issue) | yes (C20) | `fix-join-after-leave` | round 1, targeted | it is #217 |
+| #312 | push-pull revives a gone node: a process that reaped it learns it alive from a third party | mechanism (open issue) | yes (`TestC19ChainedRevivalOneCycle`) | none (later candidate: `fix-reaped-tombstone`) | **guided only** (control 3) | it is #312 |
+
+**Found only by guided exploration:**
+- #312's mechanism after a detection, through an unstruck abstract-state
+  fork two deep. Neither plain 1,000-seed hunt hit C19.
+- N6 on the creation path, in the join flood, through an unstruck fork
+  from the #311 progress level, once the refusal-count quantity was on.
+
+On the five weak plants, guided tied or lost to plain (§21). These are
+common bugs, which a sweep finds faster.
+
+**The benchmark** (11 open issues, chosen before the work, §13):
+
+| Score | Result |
+|---|---|
+| Blind | 0 of 11 |
+| Targeted, found | 5: #132, #149, #217 and #140, #306 |
+| Targeted, mechanism | #312: reached after a detection (guided), and counted for one cycle; its persistence ("for hours") was never seen |
+| Not a bug | #75 |
+| Fixed upstream since | #261 |
+| Not reproduced | #229 |
+
+**Not found, and why:**
+- **#259** is out of reach in the hunt mix by construction. Concurrent
+  push-pull handlers top out near 24, against the 128 it needs.
+  `TestDSTJoinFlood` reaches 128 and the refusal path, and C24 held: no
+  member went unresponsive, and C5 and C8 held for the target.
+- **#311** is reached but doesn't fail. Its symptom short of C18 (a stale
+  death that outlived a push-pull interval) showed in 70 of 1,000 hunt
+  seeds. No stale death outlasted C18's bound. Its plant,
+  `merge-ignores-dead-self`, is caught about once in 100 seeds.
+
+**Open items:**
+- **B:** `fix-reaped-tombstone`, a candidate for #312: keep a reaped
+  node's incarnation, and refuse an alive at or below it. A design change
+  for upstream.
+- **The §11 drafts:** N2, N6 (with the creation path) and N7, with S4,
+  S7, S10, N3, N4 and N5. None are posted.
+- **C19's grace:** the TCP-only and slow-machine terms aren't built; each
+  waits for a find that needs it.
+- **Masks:** each listed in §20 and §21, to remove when its bug gets a
+  fix: N2's three forms, and option A's one cycle for #312.
+
+Section 20 covers round 2 and section 21 round 3. The rest of the
+document is in the order the work was done.
 
 ## Contents
 
@@ -46,9 +104,11 @@ and PRs are not read until after the baseline.
 14. [Findings](#14-findings)
 15. [Future work](#15-future-work)
 16. [Library lessons](#16-library-lessons-proposals-for-go-dst-kit-not-built)
-17. [Proposal: the next round (not built)](#17-proposal-the-next-round-not-built)
+17. [Proposal: the next round (historical)](#17-proposal-the-next-round-historical-built-as-rounds-1-and-2-1820)
 18. [Round 1, as built](#18-round-1-as-built)
 19. [Baseline v2: one combined sweep](#19-baseline-v2-one-combined-sweep)
+20. [Round 2, as built](#20-round-2-as-built)
+21. [Round 3: guided exploration](#21-round-3-guided-exploration-concluded)
 
 ## 1. The contract, from its users' side
 
@@ -423,7 +483,7 @@ memberlist's own tests only.
 | S8 | Refutations are queued under the key `me.Addr.String()` while other broadcasts about the node use its name, so a refute doesn't invalidate a queued name-keyed alive or dead about itself (both keep being gossiped). Harmless while incarnations order them; noted as a smell. | Low | Possibly via C1/C10. |
 | S9 | A push-pull arriving between `newMemberlist` starting its listeners and `setAlive` can create the local node's entry from the remote's view (state Dead, remote's meta); harmless with the same address, but with a changed address `setAlive` hits "Conflicting address" and the node starts with itself not alive. | Low (address changes are out for now) | Later scenario. |
 
-### Status after phase 2
+### Status after phase 2 (historical; the summary at the top is current)
 
 - **S4: confirmed, a real upstream bug.**
   - *Seen:* in a sweep (TestDSTEverything seed 14 completed a probe of
@@ -1338,7 +1398,7 @@ into the library beyond L1–L4, L7 and the dstmigrate fixes already merged.
       World.
   - **N5 stays a finding**, with an upstream draft (section 11).
 
-## 17. Proposal: the next round (not built)
+## 17. Proposal: the next round (historical: built as rounds 1 and 2, §18–20)
 
 As raft did: a more faithful world and more checks first, each check
 shown to fail on a planted bug (or on upstream code, with a fix switch
@@ -2288,7 +2348,7 @@ pushes stale state). Neither is a benchmark issue.
   - **Unchanged:** #229 not reproduced, #75 not a bug, #261 fixed
     upstream.
 
-### Where it paused (2026-11-28)
+### Where it paused (2026-11-28; superseded: round 2 then ran in full, above)
 
 Round 2 was paused at the usage limit, before its full runs.
 - **Green:**
@@ -2319,7 +2379,7 @@ Round 2 was paused at the usage limit, before its full runs.
   3. the two plant runs and the cells;
   4. the round-2 table and the rescore.
 
-## 21. Round 3: guided exploration (in progress)
+## 21. Round 3: guided exploration (concluded)
 
 The method is go-dst-kit's `docs/guided-exploration.md` (main a48f3be).
 The steps: signals first, then a guided no-plant control with every fix

@@ -2453,3 +2453,59 @@ common: guidance ties or arrives later.
 - **#259:** not a guidance target. The mix's structure caps the
   concurrent push-pull handlers at one node near 24. The concurrent
   join storm is approved as its own test (next).
+
+### The join flood, #259's reach (`TestDSTJoinFlood`)
+
+This is TestDSTLarge's class (16–32 nodes, mass restarts, kills,
+partitions, loss) with three changes:
+- the join storm and its slow delegate always on;
+- each node's join at boot run as k Joins at once, with k from 8 to 16;
+- every fix on.
+
+It is its own test, so hunt seeds don't move.
+
+On realism: k stands in for the hundreds of nodes that join one seed
+after a mass restart. What it puts on the target is what #259 needs: 128
+or more incoming push-pulls at once, and the refusals. A finding is
+stated in terms of the target. One that needs a node's own concurrent
+Joins would be flagged.
+
+With k from 4 to 8, the handler peak was 82–91, with no refusals. Each
+seed takes 0.9–1.8M steps and 2–3s of wall time.
+
+**200 seeds** (5:51, then 4:55 after the masks). The two arms are
+compared, per run, in the table below. Every seed's peak, plain and
+guided, sits at or under 128, and C24 held: no refusal came with fewer
+than 128 handlers running.
+- **The first sweep: 9 failures, all C5, all N2's other form.** An
+  observer held a restarted node's earlier meta at the current process's
+  incarnation.
+  - In 6 seeds push-pull was off: the approved N2 mask (§20's table).
+  - In 3 push-pull was on: the pair hadn't exchanged. The approved pair
+    mask counts the entry only until the node merges that observer's
+    state; after that, C5 fails.
+  - *The proof:* `TestN2MetaMasks` replays seeds 37 and 78 both ways.
+- **Not #259-shaped.** 5 of the 9 seeds had no refusals at all. No seed
+  had a false death of the target (C8), and no target went unresponsive.
+  Membership converged in all 9; only the meta didn't.
+- **After the masks: 0 failures.**
+
+**The guided arm:** 200 runs from first seed 1, steering by markers and
+progress. 87 of the 200 runs were forks.
+
+| Arm | Failures | Runs at 128 | Handler peak, p10 / p50 / p90 / max | Runs with refusals | Refusals in all | Refusals per run, p50 / p90 / max |
+|---|---|---|---|---|---|---|
+| plain | 0 | 118 | 85 / 128 / 128 / 128 | 118 | 9,574 | 15 / 146 / 448 |
+| guided | 0 | 111 | 80 / 128 / 128 / 128 | 111 | 9,325 | 15 / 116 / 448 |
+
+**Guidance didn't push harder into the overload.**
+- The handler peak can't climb past 128: memberlist refuses at that
+  point, so the progress quantity saturates.
+- The refusal marker fires in more than half the runs, so it steers
+  little.
+- A quantity that could climb would be the refusals so far at one node.
+  It is not added: it waits for a decision.
+
+**#259 in this class:** memberlist refuses as designed at 128, with
+C24 holding. No check found the member going unresponsive (#259's
+report) within the run: C5 and C8 hold for the target.

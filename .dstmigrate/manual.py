@@ -1077,6 +1077,16 @@ edit('state.go',
 '''),
 )
 
+# ---- round 3: a hook at each completed push-pull merge (both sides), so
+# C5 can tell whether a pair has exchanged state (N2's mask with push-pull
+# on). It only observes.
+edit('state.go',
+    ('\tif err := m.mergeRemoteState(join, remote, userState); err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}', '\tif err := m.mergeRemoteState(join, remote, userState); err != nil {\n\t\treturn err\n\t}\n\tm.dstMerged(a.Addr)\n\treturn nil\n}'),
+)
+edit('net.go',
+    ('\t\tif err := m.mergeRemote(join, join && !asked, remoteNodes, userState); err != nil {\n\t\t\tm.logger.Printf("[ERR] memberlist: Failed push/pull merge: %s %s", err, LogConn(conn))\n\t\t\treturn\n\t\t}\n\tcase pingMsg:', '\t\tif err := m.mergeRemote(join, join && !asked, remoteNodes, userState); err != nil {\n\t\t\tm.logger.Printf("[ERR] memberlist: Failed push/pull merge: %s %s", err, LogConn(conn))\n\t\t\treturn\n\t\t}\n\t\tm.dstMergedConn(conn)\n\tcase pingMsg:'),
+)
+
 # ---- round 2: S7's candidate fix acks with a byte no stream response starts with ----
 # (hunt seed 85: with encryption being enabled live, a receiver refused a
 # plaintext stream with an error response, whose first byte the sender

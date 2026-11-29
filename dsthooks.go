@@ -1,6 +1,7 @@
 package memberlist
 
 import (
+	"net"
 	"strings"
 	"time"
 
@@ -46,6 +47,22 @@ type dstHooks struct {
 	// a push-pull (N7: a Join still in flight, or a periodic push-pull
 	// whose tick came just before). One already under way is not counted.
 	pushedAfterShutdown func(m *Memberlist)
+	// merged runs after a push-pull's merge completed, on either side,
+	// with the peer's address (host:port; the handler side's is the
+	// connection's remote end).
+	merged func(m *Memberlist, peer string)
+}
+
+func (m *Memberlist) dstMerged(peer string) {
+	if h := m.config.dstHooks; h != nil && h.merged != nil {
+		h.merged(m, peer)
+	}
+}
+
+func (m *Memberlist) dstMergedConn(conn net.Conn) {
+	if h := m.config.dstHooks; h != nil && h.merged != nil {
+		h.merged(m, conn.RemoteAddr().String())
+	}
 }
 
 func (m *Memberlist) dstChanged(name string) {

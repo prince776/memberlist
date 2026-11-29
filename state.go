@@ -773,6 +773,7 @@ func (m *Memberlist) pushPullNode(a Address, join bool) error {
 	if err := m.mergeRemoteState(join, remote, userState); err != nil {
 		return err
 	}
+	m.dstMerged(a.Addr)
 	return nil
 }
 

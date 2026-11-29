@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"fmt"
 	"log"
+	"net"
 	"slices"
 	"strings"
 	"time"
@@ -350,6 +351,11 @@ type cluster struct {
 	// checkGhosts fails C19 if one outlasts a cycle (ghostsAt: last run).
 	ghosts   map[string]bool
 	ghostsAt time.Duration
+	// mergedAt: when a process (observer, boot) last merged a push-pull's
+	// state from a node (subject); changedAt: when a process's entry for
+	// a node last changed. For N2's mask with push-pull on (C5).
+	mergedAt  map[procKey]time.Time
+	changedAt map[procKey]time.Time
 
 	reaped map[procKey]bool           // C18: entries a process reaped (dead, then forgotten)
 	tenant map[*dsttest.Machine]*node // moving: the node each machine hosts (nil: a spare)
@@ -397,7 +403,7 @@ func newCluster(h *dsttest.Harness, spec clusterSpec) *cluster {
 	}
 	c := &cluster{h: h, spec: spec, k: drawKnobs(h, spec, n+foreign), byName: map[string]*node{}, leftAt: map[string]uint32{}, last: map[procKey]view{},
 		leaves: map[string]map[uint32][]int{}, writes: map[string]write{}, msgs: map[string]*sent{}, pendingUpdates: map[*agent]time.Time{}, start: h.World().Now(), maxInc: map[string]uint32{}, c13Relaxed: map[*agent]bool{},
-		lostAt: map[string]time.Time{}, gone: map[string]time.Time{}, notAlive: map[procKey]bool{}, notAliveEarly: map[procKey]bool{}, lostInc: map[string]uint32{}, ghosts: map[string]bool{}, deadInc: map[procKey]uint32{}, reaped: map[procKey]bool{}, tenant: map[*dsttest.Machine]*node{}, wasAt: map[string][]string{}}
+		lostAt: map[string]time.Time{}, gone: map[string]time.Time{}, notAlive: map[procKey]bool{}, notAliveEarly: map[procKey]bool{}, lostInc: map[string]uint32{}, ghosts: map[string]bool{}, mergedAt: map[procKey]time.Time{}, changedAt: map[procKey]time.Time{}, deadInc: map[procKey]uint32{}, reaped: map[procKey]bool{}, tenant: map[*dsttest.Machine]*node{}, wasAt: map[string][]string{}}
 	c.fUpdate, c.fWrites, c.fMessages, c.fLeave = h.Feature("meta updates"), h.Feature("user writes"), h.Feature("messages"), h.Feature("leaves")
 	c.registerChecks(h)
 	h.Progress("push-pull handlers at one node", func() int64 { return int64(c.pushPullPeak) })
@@ -654,6 +660,16 @@ func (c *cluster) run(w *dst.World, nd *node) {
 				c.failf(C25, "%s (boot %d) failed a probe of %s without trying its TCP fallback (%d tried, %d decided)", nd.name, a.boot, target, a.fallbacks[target], a.wanted[target])
 			}
 			a.fallbacks[target], a.wanted[target] = 0, 0
+		},
+		merged: func(m *Memberlist, peer string) {
+			// N2's mask with push-pull on (round 3): when this process last
+			// merged a push-pull's state from each peer.
+			host, _, _ := net.SplitHostPort(peer)
+			for _, o := range c.nodes {
+				if o.ip == host {
+					c.mergedAt[procKey{nd.name, a.boot, o.name}] = c.h.World().Now()
+				}
+			}
 		},
 		pushPull: func(m *Memberlist, delta int, refused bool) {
 			a.pushPulls += delta

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -72,9 +73,25 @@ func (c *cluster) convergedGroup(up []*node) error {
 				c.h.Sometimes("C5 weakened: push-pull off, a process behind its own incarnation (N2)")
 			} else if ok && s.Incarnation != i {
 				wrong = append(wrong, fmt.Sprintf("%s at incarnation %d, it says %d", name, s.Incarnation, i))
+			} else if nd := c.byName[name]; ok && !bytes.Equal(s.Meta, meta[name]) && !c.k.pushPullOff && nd != nil && metaBoot(s.Meta) < nd.boot && !c.pairExchanged(n, nd) && !dstbugs.Bug("harness-no-n2-pair-mask") {
+				// N2's other form with push-pull on (round 3's join flood,
+				// seeds 73, 78, 158): only this observer holds the stale
+				// entry, and it clears only when the node merges this
+				// observer's state and refutes. It hasn't since the entry
+				// last changed: counted. Once it has and the entry
+				// survives, C5 fails.
+				c.h.Sometimes("C5 weakened: push-pull on, an earlier process's alive held at the current one's incarnation, the pair not yet exchanged (N2)")
+			} else if nd := c.byName[name]; ok && !bytes.Equal(s.Meta, meta[name]) && c.k.pushPullOff && nd != nil && metaBoot(s.Meta) < nd.boot && !dstbugs.Bug("harness-no-n2-meta-mask") {
+				// N2's other form with push-pull off (round 3's join flood,
+				// seeds 37, 72, ...): a restarted process reuses its
+				// predecessor's incarnation with other meta; an observer
+				// ignores an alive at an equal incarnation, and without
+				// push-pull the process never sees the stale entry to
+				// refute it. Membership is right; counted (a mask).
+				c.h.Sometimes("C5 weakened: push-pull off, an earlier process's alive held at the current one's incarnation (N2)")
 			} else if ok && !bytes.Equal(s.Meta, meta[name]) {
 				// One incarnation, one alive message: the same meta.
-				wrong = append(wrong, fmt.Sprintf("%s with meta of %d bytes, it says %d", name, len(s.Meta), len(meta[name])))
+				wrong = append(wrong, fmt.Sprintf("%s at incarnation %d with meta %.12q, it says %.12q", name, s.Incarnation, s.Meta, meta[name]))
 			} else if nd := c.byName[name]; ok && nd != nil && s.Addr.String() != nd.ip {
 				// C23 (DST.md 17, A12): one live address per name.
 				wrong = append(wrong, fmt.Sprintf("C23: %s at %v, it is at %s", name, s.Addr, nd.ip))
@@ -468,6 +485,7 @@ type procKey struct {
 func (c *cluster) onChange(a *agent, m *Memberlist, name string) {
 	a.changes++
 	k := procKey{a.nd.name, a.boot, name}
+	c.changedAt[k] = c.h.World().Now()
 	who := fmt.Sprintf("%s (boot %d)", a.nd.name, a.boot)
 	s, ok := m.nodeMap[name]
 	if ok && s.DeadOrLeft() {
@@ -1001,4 +1019,30 @@ func (c *cluster) checkGhosts() {
 			}
 		}
 	}
+}
+
+// metaBoot is the boot an agent's meta names ("boot:seq", maybe with the
+// foreign mark first; see agent.meta), or -1.
+func metaBoot(m []byte) int {
+	t := strings.TrimPrefix(string(m), foreignMeta)
+	b, _, ok := strings.Cut(t, ":")
+	if !ok {
+		return -1
+	}
+	n, err := strconv.Atoi(b)
+	if err != nil {
+		return -1
+	}
+	return n
+}
+
+// pairExchanged reports whether node x's current process has merged a
+// push-pull's state from observer o's current process since o's entry
+// for x last changed: x saw o's entry, and would have refuted it.
+func (c *cluster) pairExchanged(o, x *node) bool {
+	at, ok := c.mergedAt[procKey{x.name, x.boot, o.name}]
+	if !ok || at.Before(o.started) {
+		return false
+	}
+	return at.After(c.changedAt[procKey{o.name, o.boot, x.name}])
 }

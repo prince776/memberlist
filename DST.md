@@ -554,6 +554,21 @@ memberlist's own tests only.
   restart-then-leave churn (a restart, then a leave 300ms later).
   Classified as out of what memberlist promises; C10 excludes such leaves
   and counts them.
+  - **Its user-visible impact (round 3, TestDSTJoinFlood):** with
+    push-pull off, an observer keeps a restarted node's old metadata
+    indefinitely.
+    - Seed 37: node21's process at boot 11 announces meta "11:0" at
+      incarnation 1, the same incarnation its predecessor used. An
+      observer still holds "10:0", 41.6s into recovery, and it doesn't
+      change before the bound.
+    - An alive at an equal incarnation is ignored, and without push-pull
+      the new process never sees the stale entry to refute above it.
+    - It happened in 6 of the sweep's 200 seeds, held 30–58s and still
+      held at the bound. Metadata is where Consul and Serf put tags and
+      roles. Draft in §11.
+    - With push-pull on, the entry clears only when that observer and the
+      node push-pull with each other. That took longer than C5's bound in
+      3 more seeds (73, 78, 158).
 
 - **N3 (doc gap):** GossipToTheDeadTime's doc says "we will still try
   to gossip to it. This gives it a chance to refute." The chance exists
@@ -1002,6 +1017,36 @@ rejoin (Serf's reconnect).
 A behaviour change would be to keep gossiping dead nodes within
 GossipToTheDeadTime even with nothing queued, or to re-queue a dead
 message for them; that is beyond a doc fix.
+
+### Draft: N2 — a restarted node's metadata can stay stale (not posted)
+
+**Title:** With push-pull disabled, peers can keep a restarted node's old
+metadata indefinitely, because incarnations restart.
+
+**What happens:**
+- A node's process restarts. Memberlist starts incarnations again (at 1),
+  so the new process announces its alive, with its new Meta, at an
+  incarnation its predecessor already used.
+- A peer that holds the predecessor alive at that incarnation ignores the
+  new alive: aliveNode drops an alive whose incarnation isn't higher,
+  unless it's about the local node.
+- Without push-pull (PushPullInterval 0), nothing shows the new process
+  the peer's stale entry, so it never refutes above it. The peer keeps
+  the old Meta. For Consul or Serf that means the old tags and roles.
+- With push-pull on, it clears only when that peer and the node exchange
+  state with each other.
+
+**Reproduced:** deterministic simulation (go-dst-kit), 16–32 nodes, mass
+restarts, push-pull off. In 6 of 200 seeds, a peer held a restarted
+node's previous Meta for the rest of the run: 30–58s into recovery, at
+the same incarnation the new process announced.
+
+**Possible directions:**
+- Persist the incarnation across restarts, or start it from a clock.
+- Or treat an alive at an equal incarnation with different Meta as a
+  conflict to resolve, not as old news.
+- Or document that PushPullInterval 0 gives up metadata convergence
+  across restarts.
 
 ## 12. The baseline
 
@@ -2101,6 +2146,7 @@ Sometimes marker, so a seed that leans on it is visible in the coverage.
 | Mask | Bug | Marker | Why it can't be a fix yet |
 |---|---|---|---|
 | C5: with push-pull off, a process behind its own incarnation (others hold it higher, alive) is counted | N2 (incarnations aren't persisted) | "C5 weakened: push-pull off, a process behind its own incarnation (N2)" | N2 has no fix switch: a fix would persist incarnations, outside memberlist's API. Seed 982: node7's observer at incarnation 5, its process at 3. Push-pull is what normally teaches a restarted process its predecessor's incarnation, so it can refute above it. |
+| C5: with push-pull off, an observer holding an earlier process's alive (its meta) at exactly the current process's incarnation is counted (round 3) | N2 | "C5 weakened: push-pull off, an earlier process's alive held at the current one's incarnation (N2)" | As above. Join-flood seed 37: node21 held with "10:0" at incarnation 1, its process at boot 11 says "11:0". Above the process's incarnation, or with push-pull on, it still fails. `harness-no-n2-meta-mask` turns it off. |
 
 **Shrink on 292 and 982** (`TestDSTShrink`, `DST_SHRINK_SEED=N`, 60
 tries):

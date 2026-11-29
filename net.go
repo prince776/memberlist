@@ -376,6 +376,7 @@ func (m *Memberlist) handleConn(conn net.Conn) {
 			m.logger.Printf("[ERR] memberlist: Failed push/pull merge: %s %s", err, LogConn(conn))
 			return
 		}
+		m.dstMergedConn(conn)
 	case pingMsg:
 		var p ping
 		if err := dec.Decode(&p); err != nil {

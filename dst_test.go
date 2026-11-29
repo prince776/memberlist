@@ -277,6 +277,14 @@ func TestDSTJoinFlood(t *testing.T) {
 	// refusals, steps and time.
 	defer setSwitches(strings.Join(combinedFixes, ","))()
 	o.KeepGoing, o.DeterminismChecks = true, -1
+	if v, err := strconv.ParseUint(os.Getenv("DST_JOINFLOOD_FIRST"), 10, 64); err == nil && v > 0 {
+		o.FirstSeed = v // with DST_JOINFLOOD_SEEDS=1, a replay (-dst.v for its log)
+	}
+	if os.Getenv("DST_JOINFLOOD_LOG") != "" { // one seed's log
+		r := dsttest.RunPath(dsttest.Path{Seed: o.FirstSeed}, o, setup(o, spec), t.Logf)
+		t.Logf("seed %d: %v", o.FirstSeed, r.Err)
+		return
+	}
 	start := time.Now()
 	var rep dsttest.Report
 	arm := "plain"
@@ -338,4 +346,35 @@ func TestDSTKeys(t *testing.T) {
 	spec := quick
 	spec.keys = true
 	sweep(t, quickOpts(dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true}), spec)
+}
+
+// Verifies: N2's other form (round 3, join flood): an observer holding a
+// restarted node's earlier alive (its meta) at the current process's
+// incarnation is counted, with push-pull off (seed 37), and with it on
+// while the node hasn't merged that observer's state since the entry
+// last changed (seed 78).
+// Fails if: a replay fails C5 as built, or passes with its counting off
+// (harness-no-n2-meta-mask, harness-no-n2-pair-mask), which would mean it
+// no longer reaches the case.
+func TestN2MetaMasks(t *testing.T) {
+	spec := quick
+	spec.large, spec.mass, spec.joinFlood = true, true, true
+	for _, c := range []struct {
+		seed     uint64
+		extra    string
+		wantFail bool
+	}{{37, "", false}, {37, "harness-no-n2-meta-mask", true}, {78, "", false}, {78, "harness-no-n2-pair-mask", true}} {
+		sw := strings.Join(combinedFixes, ",")
+		if c.extra != "" {
+			sw += "," + c.extra
+		}
+		restore := setSwitches(sw)
+		o := quickOpts(dsttest.Faults{MassRestart: true, Kill: true, Partition: true, Loss: true})
+		r := dsttest.RunPath(dsttest.Path{Seed: c.seed}, o, setup(o, spec), nil)
+		restore()
+		failed := r.Err != nil && checkOf(r.Err) == "C5"
+		if failed != c.wantFail || r.Err != nil && !failed {
+			t.Errorf("seed %d +%q: C5 failed %v, want %v (err: %.300v)", c.seed, c.extra, failed, c.wantFail, r.Err)
+		}
+	}
 }

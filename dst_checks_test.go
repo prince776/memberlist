@@ -444,6 +444,13 @@ func (c *cluster) stillConverged() (check, error) {
 		c.h.Sometimes("C19 not required: false suspicions expected at the end")
 		return nCheck, nil
 	}
+	if v := os.Getenv("DST_TRACE_END"); v != "" { // how each running process holds node v
+		for _, o := range c.running() {
+			if st, ok := o.ml.nodeMap[v]; ok {
+				c.h.Logf("memberlist: end trace: %s (boot %d) holds %s %s at %d with meta %.8q, since %v", o.name, o.boot, v, st.State.metricsString(), st.Incarnation, st.Meta, st.StateChange.Sub(c.start))
+			}
+		}
+	}
 	c.logLinks()
 	if stale := c.staleDeath(); stale != "" {
 		return C18, fmt.Errorf("a stale death at the end (converged %v after the faults stopped): %s (%v)", c.convergedIn, stale, err)

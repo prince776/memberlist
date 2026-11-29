@@ -2509,3 +2509,77 @@ progress. 87 of the 200 runs were forks.
 **#259 in this class:** memberlist refuses as designed at 128, with
 C24 holding. No check found the member going unresponsive (#259's
 report) within the run: C5 and C8 hold for the target.
+
+**The refusal-count quantity** ("most push-pull refusals at one node",
+only in the join flood): one guided arm of 200 runs (87 forks), against
+plain's 200.
+
+| Arm | Runs at 128 | Refusals in all | Refusals per run, p50 / p90 / max | Most at one node, p50 / p90 / max | Failures |
+|---|---|---|---|---|---|
+| plain | 118 | 9,574 | 15 / 146 / 448 | 15 / 125 / 207 | 0 |
+| guided | 129 | 12,768 | 34 / 194 / 448 | 34 / 149 / 207 | 1 |
+
+- A progress quantity that saturates steers no more than a saturated
+  state. Given one that climbs, guidance pushed refusals up by a third,
+  with p50 and p90 clearly higher. The max is the same.
+- **Its one failure is open:**
+  - *The path:* `88/@321390:1038224948625977791`, an unstruck fork via
+    the #311 progress level. It fails C19's end check.
+  - *What happened:* node14's meta is about 500 bytes, against a
+    512-byte UDP buffer. 2.3s before the end it refuted an N2-stale entry
+    held by node22. The new alive doesn't fit a gossip packet, so it
+    spreads by push-pull alone: by the end it had reached 2 of 23 nodes.
+  - *Replays:* with 20s more recovery it passes; with 5s more it still
+    fails.
+  - *Reading:* N6's mechanism on the creation path. Memberlist accepts at
+    Create a NodeMeta no gossip packet holds, and its refutations then
+    never gossip.
+  - *Proposed, not built:* C19's end check (and C5's bound) undecided
+    for such a node within about ceil(log2 n) + 1 push-pull intervals of
+    its incarnation change; N6's draft extended to the creation path.
+
+### Round 3, summary
+
+- **Signals:** log templates, #311's progress, an abstract state, and
+  #259's handler peak. None of them schedules anything, so seeds replay
+  unchanged.
+- **The guided no-plant control** took three passes. It found:
+  - two harness model gaps, both fixed with law tests: C19's detection
+    premise, and C8's run-wide links of a moved node;
+  - #312's mechanism after a detection, counted for one cycle under
+    option A; a ghost that outlasts the cycle still fails C19.
+- **The first guided-only find on memberlist:** #312's mechanism, through
+  an unstruck abstract-state fork two deep. Neither plain 1,000-seed hunt
+  hit C19.
+- **The weak plants, plain against guided:** 906 runs to the first finds
+  against 1,197. These are common bugs, and guidance doesn't help with
+  them.
+- **#259:**
+  - The hunt mix caps handlers near 24. The join flood reaches 128 and
+    the refusal path, and C24 held throughout.
+  - No unresponsive target: C5 and C8 held for it.
+  - Given the refusal-count quantity, guidance pushed refusals a third
+    higher.
+- **N2, its user-visible impact:** a restarted node's old metadata held
+  by observers.
+  - With push-pull off, indefinitely (seed 37). Masked, and drafted for
+    upstream in §11.
+  - With push-pull on, until the pair exchanges state. Masked exactly,
+    with the new observe-only `merged` hook.
+- **New harness tests:** `TestDSTSignals`, `TestDSTGuided`,
+  `TestDSTJoinFlood`, `TestLogTemplate`,
+  `TestC19DetectionAtLostIncarnation`, `TestC8LinksOfMovedNode`,
+  `TestC19ChainedRevivalOneCycle` and `TestN2MetaMasks`.
+
+**Open items:**
+- **B:** `fix-reaped-tombstone`, a candidate fix for #312: keep a reaped
+  node's incarnation, and refuse an alive at or below it. A design change
+  for upstream.
+- **The join-flood find above:** the end-check window for alives that
+  don't fit a gossip packet, and N6 on the creation path. Waiting for a
+  decision.
+- **Upstream drafts in §11, not posted:** N2 (metadata kept across
+  restarts), N6 (UpdateNode with a meta no packet holds; possibly the
+  creation path), N7 (a Join or push-pull under way at Shutdown).
+- **Not built:** the TCP-only and slow-machine terms for C19's grace. Each
+  waits for a find that needs it (the model audit above).

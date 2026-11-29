@@ -281,8 +281,18 @@ func TestDSTJoinFlood(t *testing.T) {
 		o.FirstSeed = v // with DST_JOINFLOOD_SEEDS=1, a replay (-dst.v for its log)
 	}
 	if os.Getenv("DST_JOINFLOOD_LOG") != "" { // one seed's log
-		r := dsttest.RunPath(dsttest.Path{Seed: o.FirstSeed}, o, setup(o, spec), t.Logf)
-		t.Logf("seed %d: %v", o.FirstSeed, r.Err)
+		p := dsttest.Path{Seed: o.FirstSeed}
+		if v := os.Getenv("DST_JOINFLOOD_PATH"); v != "" {
+			var err error
+			if p, err = dsttest.ParsePath(v); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if v, err := time.ParseDuration(os.Getenv("DST_JOINFLOOD_LONGER")); err == nil {
+			o.RecoveryPhase += v // a replay with a longer recovery: how a failure at the end goes on
+		}
+		r := dsttest.RunPath(p, o, setup(o, spec), t.Logf)
+		t.Logf("seed %d: %v", p.Seed, r.Err)
 		return
 	}
 	start := time.Now()

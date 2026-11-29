@@ -273,13 +273,54 @@ func TestDSTJoinFlood(t *testing.T) {
 		sweep(t, o, spec)
 		return
 	}
-	// The coverage report: each seed's handler peak and refusals, steps
-	// and time.
+	// The coverage report, every fix on: each seed's handler peak and
+	// refusals, steps and time.
+	defer setSwitches(strings.Join(combinedFixes, ","))()
 	o.KeepGoing, o.DeterminismChecks = true, -1
-	rep := dsttest.Sweep(o, setup(o, spec))
-	for _, r := range rep.Results {
-		t.Logf("seed %d: handler peak %d, refusals %d, %d steps, %v wall, err %.200v", r.Seed, r.ProgressMax["push-pull handlers at one node"], r.Coverage["a push-pull refused as too many"], r.Steps, r.Wall.Round(time.Millisecond), r.Err)
+	start := time.Now()
+	var rep dsttest.Report
+	arm := "plain"
+	if os.Getenv("DST_JOINFLOOD_GUIDED") != "" {
+		// Guided, steering by progress (the handler peak) and markers
+		// (the refusal marker among them).
+		arm = "guided"
+		o.Explore, o.ExploreBy = o.Seeds, "markers,progress"
+		rep = dsttest.Explore(o, setup(o, spec))
+	} else {
+		rep = dsttest.Sweep(o, setup(o, spec))
 	}
+	var peaks []int64
+	var refusals []int
+	seedsRefused, total, forks := 0, 0, 0
+	for _, r := range rep.Results {
+		p, n := r.ProgressMax["push-pull handlers at one node"], r.Coverage["a push-pull refused as too many"]
+		peaks, refusals = append(peaks, p), append(refusals, n)
+		total += n
+		if n > 0 {
+			seedsRefused++
+		}
+		if len(r.Path.Forks) > 0 {
+			forks++
+		}
+		if os.Getenv("DST_JOINFLOOD_EACH") != "" {
+			t.Logf("run %v: handler peak %d, refusals %d, %d steps, %v wall", r.Path, p, n, r.Steps, r.Wall.Round(time.Millisecond))
+		}
+		if r.Err != nil {
+			t.Logf("FAILED %v (%s): %.400v", r.Path, r.Via, r.Err)
+		}
+	}
+	slices.Sort(peaks)
+	slices.Sort(refusals)
+	q := func(f float64) int { return min(len(peaks)-1, int(f*float64(len(peaks)))) }
+	t.Logf("%s: %d runs (%d forks), %d failed, %v", arm, rep.Runs, forks, len(rep.Failed), time.Since(start).Round(time.Second))
+	at128 := 0
+	for _, p := range peaks {
+		if p >= 128 {
+			at128++
+		}
+	}
+	t.Logf("handler peak per run: p10 %d, p50 %d, p90 %d, max %d; at 128: %d runs", peaks[q(.1)], peaks[q(.5)], peaks[q(.9)], peaks[len(peaks)-1], at128)
+	t.Logf("refusals: %d runs with any, %d in all; per run p50 %d, p90 %d, max %d", seedsRefused, total, refusals[q(.5)], refusals[q(.9)], refusals[len(refusals)-1])
 }
 
 // TestDSTTCPTransport (A11): every node on the TCP-only transport, under

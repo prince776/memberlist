@@ -382,6 +382,7 @@ type cluster struct {
 	keysDone     bool              // every running process at its last stage
 	pushPullPeak int               // the most push-pull handlers one process has run at once (R4)
 	refusalPeak  int               // the most push-pulls one process has refused (round 3, the join flood)
+	smallMeta    bool              // N6's fix refused big state's meta at Create: every process's meta is small from then on
 	ghostPushes  int               // N7: pushes by shut-down instances
 
 	fUpdate, fWrites, fMessages, fLeave bool // workload features
@@ -721,6 +722,16 @@ func (c *cluster) run(w *dst.World, nd *node) {
 		},
 	}
 	ml, err := Create(conf)
+	if err != nil && c.k.bigState && dstbugs.Fix("fix-meta-fits-packet") && strings.Contains(err.Error(), "a gossip packet holds") {
+		// N6's fix on the creation path: Create refuses a meta whose alive
+		// no gossip packet holds. Expected; the seed's nodes go on with
+		// small meta (round 3).
+		c.h.Logf("memberlist: %s: Create refused its meta (N6's fix): %v", nd.name, err)
+		c.h.Sometimes("N6: Create refused a meta no gossip packet holds (the fix)")
+		c.smallMeta = true
+		a.delegate.meta = a.meta(0)
+		ml, err = Create(conf)
+	}
 	if err != nil {
 		c.h.Failf("%s: create: %v", nd.name, err)
 		return

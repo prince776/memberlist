@@ -504,6 +504,16 @@ func (m *Memberlist) setAlive() error {
 		Meta:        meta,
 		Vsn:         m.config.BuildVsnArray(),
 	}
+	if fixed("fix-meta-fits-packet") && !dstbugs.Bug("upstream-meta-fits-packet-create") {
+		// N6's candidate fix, the creation path: a NodeMeta whose alive
+		// no gossip packet holds is refused here, as UpdateNode refuses
+		// it, rather than leave every alive of the node (its refutations
+		// too) to spread by push-pull alone. (upstream-meta-fits-packet-
+		// create turns this half off alone, for its regression test.)
+		if err := m.aliveFitsPacket(&a); err != nil {
+			return err
+		}
+	}
 	m.aliveNode(&a, dst.Chan[struct{}]{}, true)
 
 	return nil

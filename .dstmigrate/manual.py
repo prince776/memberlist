@@ -1087,6 +1087,13 @@ edit('net.go',
     ('\t\tif err := m.mergeRemote(join, join && !asked, remoteNodes, userState); err != nil {\n\t\t\tm.logger.Printf("[ERR] memberlist: Failed push/pull merge: %s %s", err, LogConn(conn))\n\t\t\treturn\n\t\t}\n\tcase pingMsg:', '\t\tif err := m.mergeRemote(join, join && !asked, remoteNodes, userState); err != nil {\n\t\t\tm.logger.Printf("[ERR] memberlist: Failed push/pull merge: %s %s", err, LogConn(conn))\n\t\t\treturn\n\t\t}\n\t\tm.dstMergedConn(conn)\n\tcase pingMsg:'),
 )
 
+# ---- round 3: N6's candidate fix on the creation path (join flood, guided
+# path 88/@321390:1038224948625977791): setAlive refuses a NodeMeta whose
+# alive no gossip packet holds, as UpdateNode does.
+edit('memberlist.go',
+    ('\t\tVsn:         m.config.BuildVsnArray(),\n\t}\n\tm.aliveNode(&a, dst.Chan[struct{}]{}, true)\n\n\treturn nil\n}', '\t\tVsn:         m.config.BuildVsnArray(),\n\t}\n\tif fixed("fix-meta-fits-packet") && !dstbugs.Bug("upstream-meta-fits-packet-create") {\n\t\t// N6\'s candidate fix, the creation path: a NodeMeta whose alive\n\t\t// no gossip packet holds is refused here, as UpdateNode refuses\n\t\t// it, rather than leave every alive of the node (its refutations\n\t\t// too) to spread by push-pull alone. (upstream-meta-fits-packet-\n\t\t// create turns this half off alone, for its regression test.)\n\t\tif err := m.aliveFitsPacket(&a); err != nil {\n\t\t\treturn err\n\t\t}\n\t}\n\tm.aliveNode(&a, dst.Chan[struct{}]{}, true)\n\n\treturn nil\n}'),
+)
+
 # ---- round 2: S7's candidate fix acks with a byte no stream response starts with ----
 # (hunt seed 85: with encryption being enabled live, a receiver refused a
 # plaintext stream with an error response, whose first byte the sender

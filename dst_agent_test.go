@@ -83,7 +83,7 @@ func (a *agent) meta(seq int) []byte {
 	if a.nd.foreign {
 		m = foreignMeta + m
 	}
-	if a.c.k.bigState {
+	if a.c.k.bigState && !a.c.smallMeta {
 		m += "/" + strings.Repeat("m", MetaMaxSize-12-len(m))
 	}
 	return []byte(m)

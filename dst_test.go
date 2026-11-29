@@ -394,3 +394,38 @@ func TestN2MetaMasks(t *testing.T) {
 		}
 	}
 }
+
+// Verifies: N6's fix on the creation path (round 3, the join flood's
+// guided path 88/@321390:1038224948625977791): with it off, node14's
+// refutation, an alive no gossip packet holds, spreads by push-pull alone
+// and hasn't reached the cluster by the end (C19); with it on, Create
+// refuses the oversized meta, the harness goes on with small meta, and the
+// run passes.
+// Fails if: the path passes with the creation half off
+// (upstream-meta-fits-packet-create: it no longer reaches the case), or
+// fails with it on.
+func TestN6CreatePath(t *testing.T) {
+	spec := quick
+	spec.large, spec.mass, spec.joinFlood = true, true, true
+	p, err := dsttest.ParsePath("88/@321390:1038224948625977791")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		extra    string
+		wantFail bool
+	}{{"upstream-meta-fits-packet-create", true}, {"", false}} {
+		sw := strings.Join(combinedFixes, ",")
+		if c.extra != "" {
+			sw += "," + c.extra
+		}
+		restore := setSwitches(sw)
+		o := quickOpts(dsttest.Faults{MassRestart: true, Kill: true, Partition: true, Loss: true})
+		r := dsttest.RunPath(p, o, setup(o, spec), nil)
+		restore()
+		failed := r.Err != nil && checkOf(r.Err) == "C19"
+		if failed != c.wantFail || r.Err != nil && !failed {
+			t.Errorf("+%q: C19 failed %v, want %v (err: %.300v)", c.extra, failed, c.wantFail, r.Err)
+		}
+	}
+}

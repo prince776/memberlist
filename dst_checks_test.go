@@ -242,6 +242,11 @@ func (c *cluster) checkConvergence(h *dsttest.Harness) {
 					c.failf(C18, "a stale death, %v after the faults stopped: %s (%v)", b.converge, stale, err)
 					return
 				}
+				if v := os.Getenv("DST_TRACE_WAIT"); v != "" { // what a node's goroutines wait on
+					if nd := c.byName[v]; nd != nil {
+						h.Logf("memberlist: wait trace: %s: %v", v, nd.m.Waiting())
+					}
+				}
 				c.failf(C5, "not converged %v after the faults stopped: %v", b.converge, err)
 				return
 			}
@@ -443,6 +448,19 @@ func (c *cluster) stillConverged() (check, error) {
 		c.h.Logf("memberlist: C19 not required: %.3g false suspicions expected in flight at the end: %v", e, err)
 		c.h.Sometimes("C19 not required: false suspicions expected at the end")
 		return nCheck, nil
+	}
+	if c.spec.agentOff && c.mutualSplit() && (c.k.tcpOnly || c.expectedFalseDeaths() > 1e-3) && !dstbugs.Bug("harness-no-end-split") {
+		// C5's mutual-split exemption (S5, approved in round 2), for a
+		// split that formed after C5 converged (round 3's hunt seed 753:
+		// a suspicion of an earlier process timed out against the
+		// current one at the same incarnation, N2, its dead missed it,
+		// and the others reaped it). A one-sided forget still fails.
+		c.h.Logf("memberlist: C19 not required: a mutual split without the agent: %v", err)
+		c.h.Sometimes("C19 not required: a mutual split without the agent (S5)")
+		return nCheck, nil
+	}
+	if os.Getenv("DST_TRACE_END") != "" {
+		c.h.Logf("memberlist: end trace: agent off %v, mutual split %v, false deaths expected %.3g", c.spec.agentOff, c.mutualSplit(), c.expectedFalseDeaths())
 	}
 	if v := os.Getenv("DST_TRACE_END"); v != "" { // how each running process holds node v
 		for _, o := range c.running() {

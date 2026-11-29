@@ -8,6 +8,7 @@ package memberlist
 // broadcast that never goes out: forever with no timeout.
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -84,4 +85,45 @@ func TestUpdateNodeMetaTooLargeForPacket(t *testing.T) {
 			t.Errorf("with fix-meta-fits-packet: UpdateNode returned %v, %v; want an error", o.returned, o.err)
 		}
 	}
+}
+
+// TestCreateAgainAfterMetaRefused: with N6's fix on the creation path, a
+// Create refused for its meta, then a Create with small meta on the same
+// machine and port: another node must be able to join it.
+// Fails if: the second instance isn't reachable (a probe of the harness's
+// retry, round 3's join-flood seed 161).
+func TestCreateAgainAfterMetaRefused(t *testing.T) {
+	withBugs("fix-meta-fits-packet", func() {
+		rep := dsttest.Sweep(dsttest.Options{Seeds: 3, FaultPhase: time.Second, RecoveryPhase: 5 * time.Second, DeterminismChecks: -1, Parallel: 1}, func(h *dsttest.Harness) {
+			h.Machine("10.0.0.1", func(w *dst.World) {
+				c := scriptConf(w, "a", "10.0.0.1")
+				c.UDPBufferSize = 512
+				meta := strings.Repeat("m", 500)
+				c.Delegate = metaDelegate{&meta}
+				if _, err := Create(c); err == nil {
+					h.Fail(fmt.Errorf("Create accepted 500 bytes of meta"))
+					return
+				}
+				meta = "a"
+				if _, err := Create(c); err != nil {
+					h.Fail(err)
+				}
+			}, dsttest.NeverCrash)
+			h.Machine("10.0.0.2", func(w *dst.World) {
+				c := scriptConf(w, "b", "10.0.0.2")
+				mb, err := Create(c)
+				if err != nil {
+					h.Fail(err)
+					return
+				}
+				w.Sleep(50 * time.Millisecond)
+				if _, err := mb.Join([]string{joinAddr("10.0.0.1")}); err != nil {
+					h.Fail(fmt.Errorf("join the second instance: %v", err))
+				}
+			}, dsttest.NeverCrash)
+		})
+		if !rep.OK() {
+			t.Fatalf("%v", rep.Failed[0].Err)
+		}
+	})
 }

@@ -730,6 +730,16 @@ func (c *cluster) run(w *dst.World, nd *node) {
 		c.h.Sometimes("N6: Create refused a meta no gossip packet holds (the fix)")
 		c.smallMeta = true
 		a.delegate.meta = a.meta(0)
+		if c.k.tcpOnly {
+			// The refused Create shut its transport down: a new one
+			// (join-flood seed 161: the retry reused the closed one).
+			t, terr := newTCPTransport(w, nd.ip, dstPort, c.k.packetTimeout())
+			if terr != nil {
+				c.h.Failf("%s: tcp transport: %v", nd.name, terr)
+				return
+			}
+			conf.Transport = t
+		}
 		ml, err = Create(conf)
 	}
 	if err != nil {

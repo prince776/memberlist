@@ -275,7 +275,11 @@ func TestDSTJoinFlood(t *testing.T) {
 	}
 	// The coverage report, every fix on: each seed's handler peak and
 	// refusals, steps and time.
-	defer setSwitches(strings.Join(combinedFixes, ","))()
+	on := strings.Join(combinedFixes, ",")
+	if v := os.Getenv("DST_JOINFLOOD_EXTRA"); v != "" {
+		on += "," + v // more switches, for a comparison
+	}
+	defer setSwitches(on)()
 	o.KeepGoing, o.DeterminismChecks = true, -1
 	if v, err := strconv.ParseUint(os.Getenv("DST_JOINFLOOD_FIRST"), 10, 64); err == nil && v > 0 {
 		o.FirstSeed = v // with DST_JOINFLOOD_SEEDS=1, a replay (-dst.v for its log)

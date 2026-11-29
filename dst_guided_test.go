@@ -213,3 +213,19 @@ func TestC19ChainedRevivalOneCycle(t *testing.T) {
 		t.Error("C19 passes with a zero-length cycle: a ghost held past the bound isn't caught")
 	}
 }
+
+// Verifies: C5's mutual-split exemption (S5, no agent) also holds for a
+// split that formed after C5 converged, at C19's end check (round 3's
+// hunt seed 753: a suspicion of node2's earlier process timed out against
+// its current one at the same incarnation, N2; the dead missed node2, and
+// the others reaped it).
+// Fails if: the seed fails C19 as built, or passes with the end check's
+// exemption off (harness-no-end-split).
+func TestC19EndMutualSplit(t *testing.T) {
+	if replayGuidedFind(t, "753", "", "C19") {
+		t.Error("C19 fails with the exemption")
+	}
+	if !replayGuidedFind(t, "753", "harness-no-end-split", "C19") {
+		t.Error("C19 passes without the exemption: the seed no longer reaches the split")
+	}
+}

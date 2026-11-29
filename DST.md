@@ -947,6 +947,31 @@ meta, so the check at `UpdateNode` is the narrower one. A third option
 is to keep the update and send it by push-pull only, which changes what
 "broadcast" means and needs maintainers' input.
 
+**The creation path, and what it costs (round 3).** Create accepts the
+same oversized meta: `Delegate.NodeMeta` at setAlive, with no check
+against UDPBufferSize. Every alive of such a node then carries a meta no
+gossip packet holds, its refutations included. Its incarnation changes
+spread by push-pull alone, and with push-pull off they never do. Peers
+keep suspecting a node whose refutations don't arrive, or hold it at an
+old incarnation.
+- **Found by guided exploration** (§21, the join flood). The path is
+  `88/@321390:1038224948625977791`, an unstruck fork from the #311
+  progress level.
+- **What happened:** 24 nodes, a 501-byte meta, a 512-byte buffer,
+  push-pull on. node14 refuted 2.3s before the end. Its new incarnation
+  had reached 2 of 23 peers by the end, and 5s later still hadn't reached
+  the rest.
+- **The fix is extended:** `fix-meta-fits-packet` now also makes Create
+  (setAlive) refuse such a meta, with the same check as `UpdateNode`.
+  `upstream-meta-fits-packet-create` turns off only that half, for its
+  test.
+- **The test:** `TestN6CreatePath` replays the path. It fails C19 with
+  the creation half off, and passes with it on: Create refuses the meta,
+  and the harness goes on with small meta.
+- **The argument:** this is N6's strongest. A node with such a meta can't
+  refute by gossip. Unlike UpdateNode, the node itself called no API that
+  could have failed: its configuration was accepted.
+
 ### N7: a Join in flight keeps pushing state after Shutdown
 
 *Found by round 2's hunt (§20, seed 51). The contract below is proposed
@@ -2105,6 +2130,10 @@ Sometimes marker, so a seed that leans on it is visible in the coverage.
   A one-sided forget still fails. It is a generalisation of D4's
   partition case. Marker: "C5 not required: a mutual split without the
   agent (S5)". Seeds 504 and 780.
+  - *Round 3:* the same exemption, with the same conditions, holds at
+    C19's end check, for a split that formed after C5 converged.
+    Marker: "C19 not required: a mutual split without the agent (S5)".
+    Hunt seed 753; `TestC19EndMutualSplit`, `harness-no-end-split`.
 - **Push-pull off, a member not held at all: counted, not failed.**
   - *Why:* without push-pull, nothing syncs a full membership. The agent
     reconnects only the members a process marked failed, so a member a
@@ -2522,9 +2551,10 @@ plain's 200.
 - A progress quantity that saturates steers no more than a saturated
   state. Given one that climbs, guidance pushed refusals up by a third,
   with p50 and p90 clearly higher. The max is the same.
-- **Its one failure is open:**
+- **Its one failure, the second guided-only find on memberlist:**
   - *The path:* `88/@321390:1038224948625977791`, an unstruck fork via
-    the #311 progress level. It fails C19's end check.
+    the #311 progress level (the longest-held stale death). It fails
+    C19's end check.
   - *What happened:* node14's meta is about 500 bytes, against a
     512-byte UDP buffer. 2.3s before the end it refuted an N2-stale entry
     held by node22. The new alive doesn't fit a gossip packet, so it
@@ -2534,9 +2564,21 @@ plain's 200.
   - *Reading:* N6's mechanism on the creation path. Memberlist accepts at
     Create a NodeMeta no gossip packet holds, and its refutations then
     never gossip.
-  - *Proposed, not built:* C19's end check (and C5's bound) undecided
-    for such a node within about ceil(log2 n) + 1 push-pull intervals of
-    its incarnation change; N6's draft extended to the creation path.
+  - *Decided:* no mask, because N6 has a fix. `fix-meta-fits-packet` now
+    also covers Create (§11, N6), and `TestN6CreatePath` replays the
+    path both ways.
+  - *Validation found two more failures, both harness:*
+    - *Join-flood seed 161:* the harness's Create retry reused the TCP-only
+      transport that the refused Create had shut down. It now builds a new
+      one (`TestCreateAgainAfterMetaRefused`).
+    - *Hunt seed 753:* S5's mutual split without the agent, formed after
+      C5 had converged. A suspicion of an earlier process timed out
+      against the current one at the same incarnation (N2), and its dead
+      missed the node. Round 2's exemption now also holds at C19's end
+      check (`TestC19EndMutualSplit`, `harness-no-end-split`).
+  - *Validated, every fix on, after both:* the 1,000-seed hunt (2 × 500)
+    had 0 failures and 0 nondeterministic. The join flood's 200 seeds had
+    0 failures, with 118 runs at 128 and 9,512 refusals.
 
 ### Round 3, summary
 
@@ -2548,9 +2590,14 @@ plain's 200.
     premise, and C8's run-wide links of a moved node;
   - #312's mechanism after a detection, counted for one cycle under
     option A; a ghost that outlasts the cycle still fails C19.
-- **The first guided-only find on memberlist:** #312's mechanism, through
-  an unstruck abstract-state fork two deep. Neither plain 1,000-seed hunt
-  hit C19.
+- **Guided-only finds on memberlist, two:**
+  - *#312's mechanism after a detection:* the control, through an
+    unstruck abstract-state fork two deep. Neither plain 1,000-seed hunt
+    hit C19.
+  - *N6 on the creation path:* the join flood, through an unstruck fork
+    from the #311 progress level, with the refusal-count quantity on.
+    Plain's 200 seeds didn't hit it. It led to `fix-meta-fits-packet` on
+    Create.
 - **The weak plants, plain against guided:** 906 runs to the first finds
   against 1,197. These are common bugs, and guidance doesn't help with
   them.
@@ -2559,7 +2606,9 @@ plain's 200.
     the refusal path, and C24 held throughout.
   - No unresponsive target: C5 and C8 held for it.
   - Given the refusal-count quantity, guidance pushed refusals a third
-    higher.
+    higher (12,768 against 9,574; per run p90 194 against 146). A
+    progress quantity that saturates steers no more than a saturated
+    state.
 - **N2, its user-visible impact:** a restarted node's old metadata held
   by observers.
   - With push-pull off, indefinitely (seed 37). Masked, and drafted for
@@ -2569,17 +2618,16 @@ plain's 200.
 - **New harness tests:** `TestDSTSignals`, `TestDSTGuided`,
   `TestDSTJoinFlood`, `TestLogTemplate`,
   `TestC19DetectionAtLostIncarnation`, `TestC8LinksOfMovedNode`,
-  `TestC19ChainedRevivalOneCycle` and `TestN2MetaMasks`.
+  `TestC19ChainedRevivalOneCycle`, `TestN2MetaMasks`, `TestN6CreatePath`,
+  `TestCreateAgainAfterMetaRefused` and `TestC19EndMutualSplit`.
 
 **Open items:**
 - **B:** `fix-reaped-tombstone`, a candidate fix for #312: keep a reaped
   node's incarnation, and refuse an alive at or below it. A design change
   for upstream.
-- **The join-flood find above:** the end-check window for alives that
-  don't fit a gossip packet, and N6 on the creation path. Waiting for a
-  decision.
-- **Upstream drafts in §11, not posted:** N2 (metadata kept across
-  restarts), N6 (UpdateNode with a meta no packet holds; possibly the
-  creation path), N7 (a Join or push-pull under way at Shutdown).
+- **Upstream drafts in §11, not posted:**
+  - N2: metadata kept across restarts;
+  - N6: a meta no gossip packet holds, at UpdateNode and at Create;
+  - N7: a Join or push-pull under way at Shutdown.
 - **Not built:** the TCP-only and slow-machine terms for C19's grace. Each
   waits for a find that needs it (the model audit above).

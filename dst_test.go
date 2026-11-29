@@ -256,6 +256,32 @@ func TestDSTLarge(t *testing.T) {
 	sweep(t, o, spec)
 }
 
+// TestDSTJoinFlood (round 3, #259's reach): TestDSTLarge's class with
+// every node's join at boot run as 8 to 16 Joins at once, the join storm
+// and its slow delegate on, so a mass restart puts more than
+// maxPushPullRequests incoming push-pulls on a seed (C24 and the refusal
+// path). Its own test: it moves no other class's seeds.
+// DST_JOINFLOOD_SEEDS sets the seeds.
+func TestDSTJoinFlood(t *testing.T) {
+	spec := quick
+	spec.large, spec.mass, spec.joinFlood = true, true, true
+	o := quickOpts(dsttest.Faults{MassRestart: true, Kill: true, Partition: true, Loss: true})
+	if s := os.Getenv("DST_JOINFLOOD_SEEDS"); s != "" {
+		o.Seeds, _ = strconv.Atoi(s)
+	}
+	if os.Getenv("DST_JOINFLOOD_REPORT") == "" {
+		sweep(t, o, spec)
+		return
+	}
+	// The coverage report: each seed's handler peak and refusals, steps
+	// and time.
+	o.KeepGoing, o.DeterminismChecks = true, -1
+	rep := dsttest.Sweep(o, setup(o, spec))
+	for _, r := range rep.Results {
+		t.Logf("seed %d: handler peak %d, refusals %d, %d steps, %v wall, err %.200v", r.Seed, r.ProgressMax["push-pull handlers at one node"], r.Coverage["a push-pull refused as too many"], r.Steps, r.Wall.Round(time.Millisecond), r.Err)
+	}
+}
+
 // TestDSTTCPTransport (A11): every node on the TCP-only transport, under
 // crashes, partitions and network faults.
 func TestDSTTCPTransport(t *testing.T) {

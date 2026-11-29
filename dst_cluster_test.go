@@ -40,6 +40,12 @@ type clusterSpec struct {
 	// name); DeadNodeReclaimTime is drawn, and a ConflictDelegate counts
 	// conflicts.
 	moving bool
+	// joinFlood (round 3, #259's reach; with mass and large): each node's
+	// join at boot runs as several Joins at once, so a mass restart's
+	// joins put more than maxPushPullRequests incoming push-pulls on a
+	// seed. It stands in for the hundreds of nodes that do it in real
+	// clusters: what #259 needs is the target's load (DST.md 21).
+	joinFlood bool
 	// mass is the mass-restart class (#311; DST.md 17, A3): push-pull is
 	// off (PushPullInterval 0) in a quarter of its seeds.
 	mass bool
@@ -115,6 +121,9 @@ type knobs struct {
 	// from 1s), and a slow delegate of a quarter to a half of TCPTimeout,
 	// so a mass restart's joins pile push-pull handlers up at the seeds.
 	joinStorm bool
+	// joinFlood is how many Joins a node's join at boot runs at once
+	// (clusterSpec.joinFlood: 8 to 16; 0 for one).
+	joinFlood int
 	// joinSeeds, when not 0, is how many nodes (the first ones, Consul's
 	// servers) every retry-join lists, rather than every node: as real
 	// deployments do, so a restarted node meets only those at once
@@ -130,7 +139,7 @@ type knobs struct {
 }
 
 func (k knobs) String() string {
-	return fmt.Sprintf("rtt p99 %v, probe ratio %.2f, push-pull off %v, join seeds %d, big state %v, reclaim %v, slow delegate %v, alive gate %v, rejoin %v, tcp only %v, keys %q, join storm %v, ", k.rtt99, k.probeRatio, k.pushPullOff, k.joinSeeds, k.bigState, k.reclaim, k.slowDelegate, k.aliveGate, k.rejoin, k.tcpOnly, k.keys, k.joinStorm) + fmt.Sprintf("%s x%.2f, suspicion mult %d max x%d, awareness %d, indirect %d, tcp pings off %v, retransmit %d, gossip nodes %d, protocol %v, compression %v, encryption %v, label %q, handoff %d, udp buffer %d, names are IPs %v, reconnect %v",
+	return fmt.Sprintf("rtt p99 %v, probe ratio %.2f, push-pull off %v, join seeds %d, big state %v, reclaim %v, slow delegate %v, alive gate %v, rejoin %v, tcp only %v, keys %q, join storm %v, ", k.rtt99, k.probeRatio, k.pushPullOff, k.joinSeeds, k.bigState, k.reclaim, k.slowDelegate, k.aliveGate, k.rejoin, k.tcpOnly, k.keys, k.joinStorm) + fmt.Sprintf("join flood %d, ", k.joinFlood) + fmt.Sprintf("%s x%.2f, suspicion mult %d max x%d, awareness %d, indirect %d, tcp pings off %v, retransmit %d, gossip nodes %d, protocol %v, compression %v, encryption %v, label %q, handoff %d, udp buffer %d, names are IPs %v, reconnect %v",
 		k.base, k.scale, k.suspicionMult, k.suspicionMaxTimeoutMult, k.awarenessMax, k.indirectChecks, k.tcpPingsOff, k.retransmitMult, k.gossipNodes,
 		k.protocol, k.compression, k.encryption, k.label, k.handoffDepth, k.udpBuffer, k.namesAreIPs, k.reconnect)
 }
@@ -213,7 +222,10 @@ func drawKnobs(h *dsttest.Harness, spec clusterSpec, n int) knobs {
 	if spec.foreign && h.World().Rand().Stream("memberlist alive gate").IntN(2) == 0 {
 		k.aliveGate = true
 	}
-	if spec.mass && h.World().Rand().Stream("memberlist join storm").IntN(3) == 0 {
+	if spec.joinFlood {
+		k.joinFlood = 8 + h.World().Rand().Stream("memberlist join flood").IntN(9)
+	}
+	if spec.mass && (spec.joinFlood || h.World().Rand().Stream("memberlist join storm").IntN(3) == 0) {
 		k.joinStorm = true
 		tcp := k.config(nil, "x", "10.0.0.1", 0).TCPTimeout
 		k.slowDelegate = max(k.slowDelegate, tcp/4+time.Duration(h.World().Rand().Stream("memberlist join storm").Float64()*float64(tcp/4)))

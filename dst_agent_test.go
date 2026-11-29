@@ -132,7 +132,7 @@ func (c *cluster) agent(w *dst.World, a *agent) {
 				}
 			}
 			if len(others) > 0 {
-				if n, _ := a.ml.Join(others); n > 0 {
+				if c.bootJoin(w, a, others) {
 					joined = true
 				}
 			}
@@ -244,4 +244,27 @@ func (c *cluster) knowsASeed(a *agent) bool {
 		}
 	}
 	return false
+}
+
+// bootJoin is a node's join at boot: one Join, or with a join flood
+// (clusterSpec.joinFlood) that many at once, waiting for all of them.
+// It reports whether any reached a node.
+func (c *cluster) bootJoin(w *dst.World, a *agent, others []string) bool {
+	if c.k.joinFlood == 0 {
+		n, _ := a.ml.Join(others)
+		return n > 0
+	}
+	done := dst.MakeChan[bool](w, c.k.joinFlood)
+	for range c.k.joinFlood {
+		w.GoNamed("join-flood", func() {
+			n, _ := a.ml.Join(others)
+			done.Send(n > 0)
+		})
+	}
+	ok := false
+	for range c.k.joinFlood {
+		v, _ := done.Recv()
+		ok = v || ok
+	}
+	return ok
 }

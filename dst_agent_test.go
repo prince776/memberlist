@@ -43,6 +43,7 @@ type agent struct {
 	drawn uint32 // the incarnation UpdateNode or Leave last took (selfRace hook; S2, S3)
 
 	pushPulls int // incoming push-pull handlers running (C24)
+	refusals  int // incoming push-pulls refused as too many (round 3)
 
 	unbounded bool // N5: a TCP fallback of this process dialed with no timeout
 

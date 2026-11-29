@@ -381,6 +381,7 @@ type cluster struct {
 	keyStage     int               // the key rollout's stage (dst_keys_test.go)
 	keysDone     bool              // every running process at its last stage
 	pushPullPeak int               // the most push-pull handlers one process has run at once (R4)
+	refusalPeak  int               // the most push-pulls one process has refused (round 3, the join flood)
 	ghostPushes  int               // N7: pushes by shut-down instances
 
 	fUpdate, fWrites, fMessages, fLeave bool // workload features
@@ -408,6 +409,13 @@ func newCluster(h *dsttest.Harness, spec clusterSpec) *cluster {
 	c.registerChecks(h)
 	h.Progress("push-pull handlers at one node", func() int64 { return int64(c.pushPullPeak) })
 	c.signals(h)
+	if spec.joinFlood {
+		// Round 3: the handler peak saturates at maxPushPullRequests (a
+		// saturated quantity steers no more than a saturated state);
+		// refusals at one process can go on climbing. Only in the join
+		// flood, so other classes' explorations stay as they were.
+		h.Progress("most push-pull refusals at one node", func() int64 { return int64(c.refusalPeak) })
+	}
 	h.Logf("memberlist: %d nodes (%d foreign), %v", n, foreign, c.k)
 	h.Logf("memberlist: spec %+v", spec)
 	if probe := c.k.config(nil, "x", "10.0.0.1", 0); probe.ProbeTimeout == c.k.rtt99 {
@@ -688,6 +696,8 @@ func (c *cluster) run(w *dst.World, nd *node) {
 			// C24 (DST.md 17, A14): an incoming push-pull is refused only
 			// when maxPushPullRequests handlers already run.
 			c.h.Sometimes("a push-pull refused as too many")
+			a.refusals++
+			c.refusalPeak = max(c.refusalPeak, a.refusals)
 			if a.pushPulls < maxPushPullRequests {
 				c.failf(C24, "%s (boot %d) refused a push-pull as too many, with %d handlers running", nd.name, a.boot, a.pushPulls)
 			}

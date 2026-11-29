@@ -329,6 +329,12 @@ func TestDSTJoinFlood(t *testing.T) {
 	}
 	t.Logf("handler peak per run: p10 %d, p50 %d, p90 %d, max %d; at 128: %d runs", peaks[q(.1)], peaks[q(.5)], peaks[q(.9)], peaks[len(peaks)-1], at128)
 	t.Logf("refusals: %d runs with any, %d in all; per run p50 %d, p90 %d, max %d", seedsRefused, total, refusals[q(.5)], refusals[q(.9)], refusals[len(refusals)-1])
+	var most []int64
+	for _, r := range rep.Results {
+		most = append(most, r.ProgressMax["most push-pull refusals at one node"])
+	}
+	slices.Sort(most)
+	t.Logf("most refusals at one node per run: p50 %d, p90 %d, max %d", most[q(.5)], most[q(.9)], most[len(most)-1])
 }
 
 // TestDSTTCPTransport (A11): every node on the TCP-only transport, under

@@ -2292,7 +2292,7 @@ explorations of 500 runs, from first seeds 1 and 501.
 |---|---|---|---|
 | 1 | 1 (first seed 501, run 165) | `556/@102072:4986668350477282450!`, a struck fork via a state | **a model gap, C19's detection premise** (below) |
 | 2 | 1 (first seed 1, run 44) | `10/@60:2612478754707301304!`, a struck fork via a pair | **a model gap, C8's run-wide links** (below) |
-| 3 | 1 (first seed 1, run 392) | `55/@8126:909192587830676872/@8554:4038506506134449876`, a fork via a state, no strike | **#312's mechanism**, a chained revival; awaiting a decision |
+| 3 | 1 (first seed 1, run 392) | `55/@8126:909192587830676872/@8554:4038506506134449876`, a fork two deep via a state, no strike | **#312's mechanism**, a revival after the detection; counted under option A (below), so control 3 is clean |
 
 Each control after a fix explores differently: the fix changes results,
 so it changes the forks chosen. The plain 1,000-seed hunt with every fix
@@ -2334,6 +2334,31 @@ on hit none of the three.
   - Memberlist keeps no tombstone after a reap, so it can't refuse an
     alive at the incarnation it reaped. #312's symptom is the ghost
     persisting.
+  - **This is the first guided-only find on memberlist.** Guidance
+    reached #312's mechanism after a detection through an unstruck fork,
+    two deep, via an abstract state. Neither plain 1,000-seed hunt (§20)
+    hit C19 at all.
+  - **Option A, approved:** C19 now counts this case.
+    - *Counted for one cycle:* a process that doesn't hold the lost node
+      (it reaped it, or never knew it) learns it alive from a third
+      party. Marker: "#312's mechanism: a process not holding a detected
+      loss learned it alive from a third party (one cycle, counted)".
+    - *Still a C19 failure (#312's persistence):* any running process
+      holding the ghost alive or suspect after detection + C19's grace +
+      C6's detection bound + GossipToTheDeadTime + the holder's pauses.
+      C6's bound is the maximum suspicion timeout plus a probe round: a
+      process must probe the ghost before it can suspect it.
+    - *Still fails at once:* a process that holds the node dead and takes
+      it alive.
+  - *The proof:* `TestC19ChainedRevivalOneCycle` replays the path three
+    ways. It passes as built. It fails C19 with `harness-c19-no-cycle`
+    and with `harness-c19-cycle-zero`, so the path still reaches the
+    case and a ghost past the bound is caught.
+  - *Plants:* `pushpull-revives-dead` (#312's) and
+    `late-silent-suspicion` are still caught.
+  - *Later candidate (B):* `fix-reaped-tombstone`, keeping a reaped
+    node's incarnation and refusing an alive at or below it. It is a
+    design change for upstream.
 
 ### The run-wide models, audited (C8, C19)
 
@@ -2343,3 +2368,42 @@ on hit none of the three.
 | C19's grace: TCPTimeout + λ·GossipInterval + the slowest link + the observer's pauses | the parts in its formula | a stream queued at a paused receiver, from the sender's side; the TCP-only transport's two timeouts per packet; slow machines' stalls; chains from a graced revival (control 3) |
 
 Each missing term waits for a find that needs it.
+
+### The cells, plain against guided
+
+The setup is the cells' mix, with no large clusters. The budget is 1,000
+runs, from first seeds 1, 1001, 2001 and 3001. Each arm stops at its
+first find, and the table gives the run of that find. All 40 finds pass
+when replayed with their plant off, or with the fix on for the `fix-off`
+cell.
+
+| Cell | Plain | Guided | Guided finds (by first seed) |
+|---|---|---|---|
+| merge-ignores-dead-self (#311's plant), C18 | 89, 102, 97, 58 (346) | 149, 162, 171, 83 (565) | all fresh seeds, the plain ones |
+| merge-ignores-refusal, C5 / C19 | 16, 8, 14, 24 (62) | 16, 8, 14, 24 (62) | all fresh seeds, in the first generation |
+| reclaim-ignores-state, C23 / C1 | 19, 78, 108, 4 (209) | 19, **93**, **86**, 4 (202) | 1001: a struck fork via a progress level (push-pull handlers 4): `1017/@21701:6249241902409562356!`. 2001: a struck fork via an interleaving pair: `2027/@3743:5923882351797711224!` |
+| keyring-keeps-removed, C22 | 27, 34, 26, 8 (95) | 27, 36, 26, 8 (97) | all fresh seeds |
+| fix-off:user-msg-target (N4), C14 | 63, 17, 82, 32 (194) | 93, 17, **129**, 32 (271) | 2001: an unstruck fork two deep, via a state: `2027/@81730:6219173987426785301/@106459:8473615773847373032` |
+| **Total** | **906** | **1,197** | 3 fork finds of 20 |
+
+These are 1-in-10 to 1-in-100 plants, which the method page calls
+common: guidance ties or arrives later.
+- Half of the guided runs are forks, so a bug a fresh seed finds
+  arrives about twice as late. merge-ignores-dead-self shows this most.
+- Where the find falls in the first generation of 32 fresh seeds, both
+  arms find it at the same run.
+- The 3 fork finds came no sooner than plain's finds on fresh seeds:
+  93 against 78, 86 against 108, and 129 against 82.
+- No cell's run hit #312's mechanism.
+
+**Results of round 3:**
+- **#312's mechanism after a detection:** guided only, the control's
+  path above, an unstruck fork via a state.
+- **The guided control:** clean after two model gaps were fixed and
+  #312's mechanism was counted.
+- **The weak plants:** no gain from guidance. Plain finds each within
+  about 110 runs from every first seed, so they are weak only against
+  round 2's stop at 5 failures, not rare.
+- **#259:** not a guidance target. The mix's structure caps the
+  concurrent push-pull handlers at one node near 24. The concurrent
+  join storm is approved as its own test (next).

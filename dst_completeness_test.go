@@ -119,7 +119,7 @@ func (c *cluster) detected(l loss) error {
 		if !n.started.Before(l.at) {
 			continue
 		}
-		if overlaps(n.m.Pauses(), l.at, now) || n.m.Slow() || n.agent.unbounded {
+		if overlaps(n.m.Timeline().Of(dsttest.Paused).Intervals(), l.at, now) || n.m.Faulted("host.slow") || n.agent.unbounded {
 			if s, ok := n.ml.nodeMap[l.nd.name]; ok && !s.DeadOrLeft() {
 				c.h.Sometimes("C6 excused for a process paused, slow or stalled since the loss")
 			}

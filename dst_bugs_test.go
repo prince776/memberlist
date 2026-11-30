@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/prince776/go-dst-kit/dsttest"
+	"github.com/prince776/go-dst-kit/fault"
+	"github.com/prince776/go-dst-kit/faults"
 )
 
 // TestDSTChecksCatchBugs (dsttest.Plants): with no plant the quick tier
@@ -26,17 +28,17 @@ func TestDSTChecksCatchBugs(t *testing.T) {
 	foreign.foreign = true
 	mass := quick
 	mass.mass = true
-	massFaults := dsttest.Faults{MassRestart: true, Kill: true}
+	massFaults := fault.Enable("process.kill", "host.mass-restart", "points.latency").Set("host.mass-restart", fault.Level(1, 1))
 	moving := quick
 	moving.moving = true
-	movingFaults := dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true}
+	movingFaults := fault.Enable("host.power-loss", "process.kill", "link.cut", "points.latency").Enable(faults.Network...)
 	keys := quick
 	keys.keys = true
-	everything := dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true, Pause: true, Gray: true}
+	everything := fault.Enable("host.power-loss", "process.kill", "link.cut", "host.pause", "points.latency").Enable(faults.Network...).Enable(faults.Gray...)
 	type row struct {
 		bug    string
 		checks []string
-		faults dsttest.Faults
+		faults fault.Mix
 		spec   clusterSpec
 		seeds  int // 0: the quick tier's
 	}
@@ -56,21 +58,21 @@ func TestDSTChecksCatchBugs(t *testing.T) {
 		// C18 is C5's diagnosis when the missing node is held dead.
 		{"pushpull-skips-new", append(n(C5, C18), finalC19), everything, quick, 0},
 		{"dead-as-left", n(C4), everything, quick, 0},
-		{"confirm-stops-timer", n(C6), dsttest.Faults{Loss: true}, quick, 0},
-		{"pushpull-revives-dead", n(C19), dsttest.Faults{Loss: true}, quick, 0},
-		{"late-silent-suspicion", []string{finalC19}, dsttest.Faults{}, quick, 0},
+		{"confirm-stops-timer", n(C6), fault.Enable("host.lose"), quick, 0},
+		{"pushpull-revives-dead", n(C19), fault.Enable("host.lose"), quick, 0},
+		{"late-silent-suspicion", []string{finalC19}, fault.Mix{}, quick, 0},
 		// Stale deaths are rare in the quick tier: more seeds. A process
 		// that started after everyone held the node dead never learns it
 		// at all (push-pull carries a dead, which it ignores for a node it
 		// doesn't know): C5 without C18's diagnosis.
 		{"merge-ignores-dead-self", append(n(C18, C5), finalC18), massFaults, mass, 100},
-		{"meta-truncated", n(C5), dsttest.Faults{Crash: true, Kill: true}, quick, 0},
+		{"meta-truncated", n(C5), fault.Enable("host.power-loss", "process.kill", "points.latency"), quick, 0},
 		// A reclaim over a higher incarnation can also move an entry back.
 		{"reclaim-ignores-state", n(C23, C1), movingFaults, moving, 0},
 		{"suspicion-early", n(C7), everything, quick, 0},
 		// Its false deaths go on in recovery too, so the end checks (C19,
 		// or C18 when a running node is held dead) catch some seeds.
-		{"false-deaths", []string{finalC8, finalC19, finalC18}, dsttest.Faults{Network: true}, quick, 0},
+		{"false-deaths", []string{finalC8, finalC19, finalC18}, fault.Enable(faults.Network...), quick, 0},
 		{"join-on-suspect", n(C9), everything, quick, 0},
 		// Its bumped incarnations also keep some seeds from converging.
 		{"merge-bumps-inc", n(C10, C5), everything, quick, 0},
@@ -82,7 +84,7 @@ func TestDSTChecksCatchBugs(t *testing.T) {
 		{"join-counts-failures", n(C16), everything, foreign, 0},
 		{"merge-ignores-refusal", n(C5), everything, foreign, 0},
 		{"alive-delegate-ignored", n(C26), everything, foreign, 0},
-		{"keyring-keeps-removed", n(C22), dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true}, keys, 0},
+		{"keyring-keeps-removed", n(C22), fault.Enable("host.power-loss", "process.kill", "link.cut", "points.latency").Enable(faults.Network...), keys, 0},
 		// Upstream's behaviour under a check only the fix satisfies.
 		{"upstream-node-state", n(C21), everything, quick, 0},
 		{"upstream-merge-refusal", n(C16), everything, foreign, 0},
@@ -146,9 +148,9 @@ func TestDSTPlantReplay(t *testing.T) {
 	}
 	t.Setenv("DSTFIX", strings.Join(combinedFixes, ","))
 	t.Setenv("DSTBUG", p)
-	f := dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true, Pause: true, Gray: true}
+	f := fault.Enable("host.power-loss", "process.kill", "link.cut", "host.pause", "points.latency").Enable(faults.Network...).Enable(faults.Gray...)
 	if os.Getenv("DST_PLANT_FAULTS") == "loss" {
-		f = dsttest.Faults{Loss: true}
+		f = fault.Enable("host.lose")
 	}
 	o := quickOpts(f)
 	o.DeterminismChecks = -1

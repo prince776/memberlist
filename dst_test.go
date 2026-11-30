@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/prince776/go-dst-kit/dsttest"
+	"github.com/prince776/go-dst-kit/fault"
+	"github.com/prince776/go-dst-kit/faults"
 )
 
 // sweep runs spec under faults with the common checks.
@@ -25,7 +27,7 @@ func setup(o dsttest.Options, spec clusterSpec) func(h *dsttest.Harness) {
 		c := newCluster(h, spec)
 		c.begin(o)
 		c.checkConvergence(h)
-		if o.Faults.Loss {
+		if o.Faults.Enables("host.lose") {
 			c.checkCompleteness(h, true)
 		}
 		h.Expect("node joined at boot", "cluster converged", "user state converged", "probe completed", "message delivered", "node left and shut down")
@@ -37,7 +39,7 @@ func setup(o dsttest.Options, spec clusterSpec) func(h *dsttest.Harness) {
 // B runs to several minutes).
 var full = clusterSpec{}
 
-func fullOpts(f dsttest.Faults) dsttest.Options {
+func fullOpts(f fault.Mix) dsttest.Options {
 	return dsttest.Options{Seeds: 20, Faults: f, FaultPhase: 60 * time.Second, RecoveryPhase: 15 * time.Minute, MaxSteps: 100_000_000}
 }
 
@@ -58,24 +60,24 @@ func TestDSTFull(t *testing.T) {
 // faultClasses are the sweeps' fault classes.
 var faultClasses = []struct {
 	name     string
-	f        dsttest.Faults
+	f        fault.Mix
 	agentOff bool
 	foreign  bool
 	mass     bool
 	moving   bool
 }{
-	{"Smoke", dsttest.Faults{}, false, false, false, false},
-	{"Crashes", dsttest.Faults{Crash: true, Kill: true}, false, false, false, false},
-	{"Partitions", dsttest.Faults{Partition: true}, false, false, false, false},
-	{"Network", dsttest.Faults{Network: true}, false, false, false, false},
-	{"Pauses", dsttest.Faults{Pause: true}, false, false, false, false},
-	{"Gray", dsttest.Faults{Gray: true}, false, false, false, false},
-	{"Loss", dsttest.Faults{Loss: true}, false, false, false, false},
-	{"AgentOff", dsttest.Faults{Crash: true, Kill: true, Partition: true, Pause: true}, true, false, false, false},
-	{"Everything", dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true, Pause: true, Gray: true}, false, false, false, false},
-	{"Foreign", dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true, Pause: true, Gray: true}, false, true, false, false},
-	{"MassRestart", dsttest.Faults{MassRestart: true, Kill: true}, false, false, true, false},
-	{"Moving", dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true}, false, false, false, true},
+	{"Smoke", fault.Mix{}, false, false, false, false},
+	{"Crashes", fault.Enable("host.power-loss", "process.kill", "points.latency"), false, false, false, false},
+	{"Partitions", fault.Enable("link.cut"), false, false, false, false},
+	{"Network", fault.Enable(faults.Network...), false, false, false, false},
+	{"Pauses", fault.Enable("host.pause"), false, false, false, false},
+	{"Gray", fault.Enable(faults.Gray...), false, false, false, false},
+	{"Loss", fault.Enable("host.lose"), false, false, false, false},
+	{"AgentOff", fault.Enable("host.power-loss", "process.kill", "link.cut", "host.pause", "points.latency"), true, false, false, false},
+	{"Everything", fault.Enable("host.power-loss", "process.kill", "link.cut", "host.pause", "points.latency").Enable(faults.Network...).Enable(faults.Gray...), false, false, false, false},
+	{"Foreign", fault.Enable("host.power-loss", "process.kill", "link.cut", "host.pause", "points.latency").Enable(faults.Network...).Enable(faults.Gray...), false, true, false, false},
+	{"MassRestart", fault.Enable("process.kill", "host.mass-restart", "points.latency").Set("host.mass-restart", fault.Level(1, 1)), false, false, true, false},
+	{"Moving", fault.Enable("host.power-loss", "process.kill", "link.cut", "points.latency").Enable(faults.Network...), false, false, false, true},
 }
 
 // TestDSTRelaxationReport (DST_RELAX=Class,Class): for each class, at the
@@ -131,11 +133,11 @@ func TestDSTEnvelopeReport(t *testing.T) {
 	seeds := 50
 	classes := []struct {
 		name string
-		f    dsttest.Faults
+		f    fault.Mix
 	}{
-		{"Network", dsttest.Faults{Network: true}},
-		{"Gray", dsttest.Faults{Gray: true}},
-		{"Everything", dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true, Pause: true, Gray: true}},
+		{"Network", fault.Enable(faults.Network...)},
+		{"Gray", fault.Enable(faults.Gray...)},
+		{"Everything", fault.Enable("host.power-loss", "process.kill", "link.cut", "host.pause", "points.latency").Enable(faults.Network...).Enable(faults.Gray...)},
 	}
 	for _, cl := range classes {
 		o := quickOpts(cl.f)
@@ -175,32 +177,32 @@ func TestDSTEnvelopeReport(t *testing.T) {
 // the quick tier.
 var quick = clusterSpec{base: "local", maxScale: 0.2}
 
-func quickOpts(f dsttest.Faults) dsttest.Options {
+func quickOpts(f fault.Mix) dsttest.Options {
 	return dsttest.Options{Seeds: 20, Faults: f, FaultPhase: 10 * time.Second, RecoveryPhase: 60 * time.Second}
 }
 
 // TestDSTSmoke: scheduling only.
-func TestDSTSmoke(t *testing.T) { sweep(t, quickOpts(dsttest.Faults{}), quick) }
+func TestDSTSmoke(t *testing.T) { sweep(t, quickOpts(fault.Mix{}), quick) }
 
 // TestDSTCrashes: crashes and kills, each process restarting empty.
 func TestDSTCrashes(t *testing.T) {
-	sweep(t, quickOpts(dsttest.Faults{Crash: true, Kill: true}), quick)
+	sweep(t, quickOpts(fault.Enable("host.power-loss", "process.kill", "points.latency")), quick)
 }
 
 // TestDSTPartitions: partitions, symmetric and one way.
-func TestDSTPartitions(t *testing.T) { sweep(t, quickOpts(dsttest.Faults{Partition: true}), quick) }
+func TestDSTPartitions(t *testing.T) { sweep(t, quickOpts(fault.Enable("link.cut")), quick) }
 
 // TestDSTNetwork: datagram loss and duplication, resets, latency spikes.
-func TestDSTNetwork(t *testing.T) { sweep(t, quickOpts(dsttest.Faults{Network: true}), quick) }
+func TestDSTNetwork(t *testing.T) { sweep(t, quickOpts(fault.Enable(faults.Network...)), quick) }
 
 // TestDSTPauses: machines paused (GC, VM stalls) up to 2s.
-func TestDSTPauses(t *testing.T) { sweep(t, quickOpts(dsttest.Faults{Pause: true}), quick) }
+func TestDSTPauses(t *testing.T) { sweep(t, quickOpts(fault.Enable("host.pause")), quick) }
 
 // TestDSTGray: slow and lossy links, UDP blackholes, slow machines.
-func TestDSTGray(t *testing.T) { sweep(t, quickOpts(dsttest.Faults{Gray: true}), quick) }
+func TestDSTGray(t *testing.T) { sweep(t, quickOpts(fault.Enable(faults.Gray...)), quick) }
 
 // TestDSTLoss: machines lost for good, nothing else (C6).
-func TestDSTLoss(t *testing.T) { sweep(t, quickOpts(dsttest.Faults{Loss: true}), quick) }
+func TestDSTLoss(t *testing.T) { sweep(t, quickOpts(fault.Enable("host.lose")), quick) }
 
 // TestDSTAgentOff (D4): no reconnecting agent (retry-join at boot only),
 // under crashes, partitions and pauses. Convergence must hold whenever no
@@ -208,12 +210,12 @@ func TestDSTLoss(t *testing.T) { sweep(t, quickOpts(dsttest.Faults{Loss: true}),
 func TestDSTAgentOff(t *testing.T) {
 	spec := quick
 	spec.agentOff = true
-	sweep(t, quickOpts(dsttest.Faults{Crash: true, Kill: true, Partition: true, Pause: true}), spec)
+	sweep(t, quickOpts(fault.Enable("host.power-loss", "process.kill", "link.cut", "host.pause", "points.latency")), spec)
 }
 
 // TestDSTEverything: every class memberlist's contract covers.
 func TestDSTEverything(t *testing.T) {
-	sweep(t, quickOpts(dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true, Pause: true, Gray: true}), quick)
+	sweep(t, quickOpts(fault.Enable("host.power-loss", "process.kill", "link.cut", "host.pause", "points.latency").Enable(faults.Network...).Enable(faults.Gray...)), quick)
 }
 
 // TestDSTForeign (A1, #132): one or two nodes of another datacenter
@@ -222,7 +224,7 @@ func TestDSTEverything(t *testing.T) {
 func TestDSTForeign(t *testing.T) {
 	spec := quick
 	spec.foreign = true
-	sweep(t, quickOpts(dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true, Pause: true, Gray: true}), spec)
+	sweep(t, quickOpts(fault.Enable("host.power-loss", "process.kill", "link.cut", "host.pause", "points.latency").Enable(faults.Network...).Enable(faults.Gray...)), spec)
 }
 
 // TestDSTMassRestart (A3, #311): most machines killed at once, now and
@@ -231,7 +233,7 @@ func TestDSTForeign(t *testing.T) {
 func TestDSTMassRestart(t *testing.T) {
 	spec := quick
 	spec.mass = true
-	sweep(t, quickOpts(dsttest.Faults{MassRestart: true, Kill: true}), spec)
+	sweep(t, quickOpts(fault.Enable("process.kill", "host.mass-restart", "points.latency").Set("host.mass-restart", fault.Level(1, 1))), spec)
 }
 
 // TestDSTMoving (A12): a node whose machine went down may come back on a
@@ -240,7 +242,7 @@ func TestDSTMassRestart(t *testing.T) {
 func TestDSTMoving(t *testing.T) {
 	spec := quick
 	spec.moving = true
-	sweep(t, quickOpts(dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true}), spec)
+	sweep(t, quickOpts(fault.Enable("host.power-loss", "process.kill", "link.cut", "points.latency").Enable(faults.Network...)), spec)
 }
 
 // TestDSTLarge (A9, R1, R4): 16 to 32 nodes under mass restarts, kills,
@@ -249,7 +251,7 @@ func TestDSTMoving(t *testing.T) {
 func TestDSTLarge(t *testing.T) {
 	spec := quick
 	spec.large, spec.mass = true, true
-	o := quickOpts(dsttest.Faults{MassRestart: true, Kill: true, Partition: true, Loss: true})
+	o := quickOpts(fault.Enable("process.kill", "link.cut", "host.lose", "host.mass-restart", "points.latency").Set("host.mass-restart", fault.Level(1, 1)))
 	if s := os.Getenv("DST_LARGE_SEEDS"); s != "" {
 		o.Seeds, _ = strconv.Atoi(s)
 	}
@@ -265,7 +267,7 @@ func TestDSTLarge(t *testing.T) {
 func TestDSTJoinFlood(t *testing.T) {
 	spec := quick
 	spec.large, spec.mass, spec.joinFlood = true, true, true
-	o := quickOpts(dsttest.Faults{MassRestart: true, Kill: true, Partition: true, Loss: true})
+	o := quickOpts(fault.Enable("process.kill", "link.cut", "host.lose", "host.mass-restart", "points.latency").Set("host.mass-restart", fault.Level(1, 1)))
 	if s := os.Getenv("DST_JOINFLOOD_SEEDS"); s != "" {
 		o.Seeds, _ = strconv.Atoi(s)
 	}
@@ -356,7 +358,7 @@ func TestDSTJoinFlood(t *testing.T) {
 func TestDSTTCPTransport(t *testing.T) {
 	spec := quick
 	spec.tcpOnly = true
-	sweep(t, quickOpts(dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true, Pause: true}), spec)
+	sweep(t, quickOpts(fault.Enable("host.power-loss", "process.kill", "link.cut", "host.pause", "points.latency").Enable(faults.Network...)), spec)
 }
 
 // TestDSTKeys (A8): a key rollout in every seed (rotate where encryption
@@ -365,7 +367,7 @@ func TestDSTTCPTransport(t *testing.T) {
 func TestDSTKeys(t *testing.T) {
 	spec := quick
 	spec.keys = true
-	sweep(t, quickOpts(dsttest.Faults{Crash: true, Kill: true, Partition: true, Network: true}), spec)
+	sweep(t, quickOpts(fault.Enable("host.power-loss", "process.kill", "link.cut", "points.latency").Enable(faults.Network...)), spec)
 }
 
 // Verifies: N2's other form (round 3, join flood): an observer holding a
@@ -389,7 +391,7 @@ func TestN2MetaMasks(t *testing.T) {
 			sw += "," + c.extra
 		}
 		restore := setSwitches(sw)
-		o := quickOpts(dsttest.Faults{MassRestart: true, Kill: true, Partition: true, Loss: true})
+		o := quickOpts(fault.Enable("process.kill", "link.cut", "host.lose", "host.mass-restart", "points.latency").Set("host.mass-restart", fault.Level(1, 1)))
 		r := dsttest.RunPath(dsttest.Path{Seed: c.seed}, o, setup(o, spec), nil)
 		restore()
 		failed := r.Err != nil && checkOf(r.Err) == "C5"
@@ -424,7 +426,7 @@ func TestN6CreatePath(t *testing.T) {
 			sw += "," + c.extra
 		}
 		restore := setSwitches(sw)
-		o := quickOpts(dsttest.Faults{MassRestart: true, Kill: true, Partition: true, Loss: true})
+		o := quickOpts(fault.Enable("process.kill", "link.cut", "host.lose", "host.mass-restart", "points.latency").Set("host.mass-restart", fault.Level(1, 1)))
 		r := dsttest.RunPath(p, o, setup(o, spec), nil)
 		restore()
 		failed := r.Err != nil && checkOf(r.Err) == "C19"

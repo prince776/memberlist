@@ -37,6 +37,7 @@ import (
 
 	"github.com/prince776/go-dst-kit/dsttest"
 	"github.com/prince776/go-dst-kit/experimental/shrink"
+	"github.com/prince776/go-dst-kit/fault"
 )
 
 const (
@@ -48,9 +49,11 @@ const (
 
 // combinedFaults: every fault class (losses only where the scenario
 // allows them, see checkCompleteness).
-var combinedFaults = func() dsttest.Faults {
+var combinedFaults = func() fault.Mix {
 	f := dsttest.AllFaults
-	f.Kill, f.Loss, f.MassRestart = true, true, true
+	f = f.Enable("process.kill", "points.latency")
+	f = f.Enable("host.lose")
+	f = f.Enable("host.mass-restart")
 	return f
 }()
 
@@ -156,8 +159,8 @@ func combinedSetup(o dsttest.Options) func(h *dsttest.Harness) {
 		h.Expect("node joined at boot", "cluster converged", "user state converged", "probe completed", "message delivered", "node left and shut down",
 			"scenario: foreign nodes", "scenario: moving nodes", "scenario: plain", "scenario: join seeds", "scenario: no agent",
 			"config: push-pull off", "config: big state", "config: slow delegate", "config: ProbeTimeout ≥ ProbeInterval", "config: DeadNodeReclaimTime",
-			"mass restart", "machine lost for good", "machine crashed", "machine killed", "machine paused", "network partitioned",
-			"a slow machine stalled", "a node moved to another address", "a member refused a foreign join", "a TCP fallback ping started",
+			"fault: host.mass-restart", "machine lost for good", "machine crashed", "machine killed", "fault: host.pause", "fault: link.cut",
+			"fault: host.slow", "a node moved to another address", "a member refused a foreign join", "a TCP fallback ping started",
 			"a slow delegate call", "a lost machine detected by every process within D",
 			"seed inside the accuracy envelope",
 			// Round 2 (DST.md 20).

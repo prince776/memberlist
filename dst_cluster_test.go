@@ -190,8 +190,7 @@ func drawKnobs(h *dsttest.Harness, spec clusterSpec, n int) knobs {
 		// keeps a large seed under a minute.
 		k.scale = max(k.scale, 0.2)
 	}
-	sw := h.Swarm()
-	k.rtt99 = 2 * (sw.MinLatency + time.Duration(4.6*float64(sw.MeanLatency)))
+	k.rtt99 = 2 * (h.Settings().MinLatency + time.Duration(4.6*float64(h.Settings().MeanLatency)))
 	// Serf's ReconnectInterval is 30s; drawn around it, scaled like the rest.
 	k.reconnect = time.Duration(float64(time.Duration(15+r.IntN(31))*time.Second) * k.scale)
 	if rp := h.World().Rand().Stream("memberlist probe ratio"); rp.IntN(4) == 0 && !spec.large {
@@ -480,10 +479,10 @@ func (c *cluster) move(h *dsttest.Harness, ms []*dsttest.Machine) {
 				continue
 			}
 			for _, nd := range c.nodes {
-				if !nd.m.Dead() || len(nd.m.Downtime()) == decided[nd.m] {
+				if !nd.m.Dead() || len(nd.m.Timeline().Of(dsttest.Down).Intervals()) == decided[nd.m] {
 					continue
 				}
-				decided[nd.m] = len(nd.m.Downtime())
+				decided[nd.m] = len(nd.m.Timeline().Of(dsttest.Down).Intervals())
 				if w.Rand().IntN(2) != 0 {
 					continue
 				}

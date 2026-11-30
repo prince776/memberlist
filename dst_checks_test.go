@@ -368,7 +368,7 @@ func (c *cluster) checkRevival(k procKey, who string, s *nodeState, ok bool) {
 		gone, now := c.gone[k.subject], c.h.World().Now()
 		grace := conf.TCPTimeout + time.Duration(retransmitLimit(conf.RetransmitMult, len(c.nodes)))*conf.GossipInterval + c.slowestLink()
 		if o := c.byName[k.observer]; o != nil {
-			grace += pausedFor(o.m.Pauses(), gone.Add(-conf.TCPTimeout), now)
+			grace += pausedFor(o.m.Timeline().Of(dsttest.Paused).Intervals(), gone.Add(-conf.TCPTimeout), now)
 		}
 		if os.Getenv("DST_TRACE_C19") != "" {
 			c.h.Logf("memberlist: C19 trace: %s's revival of %s %v after the detection, grace %v", who, k.subject, now.Sub(gone), grace)
@@ -658,7 +658,6 @@ func (c *cluster) statesConvergedGroup(up []*node) error {
 // and a receiver that times out reading them drops the message.
 func (c *cluster) checkDelivery(h *dsttest.Harness) error {
 	conf := c.k.config(nil, "x", "10.0.0.1", 0)
-	sw := h.Swarm()
 	keys := make([]string, 0, len(c.msgs))
 	for k := range c.msgs {
 		keys = append(keys, k)
@@ -673,8 +672,8 @@ func (c *cluster) checkDelivery(h *dsttest.Harness) error {
 		end := m.at.Add(2 * conf.TCPTimeout)
 		fwd, back := h.Link(from.ip, to.ip), h.Link(to.ip, from.ip)
 		fastLinks := fwd.Loss == 0 && back.Loss == 0 && fwd.Extra < conf.TCPTimeout/2 && back.Extra < conf.TCPTimeout/2
-		clean := sw.ResetProb == 0 && sw.HealResetProb == 0 && fastLinks && to.boot == m.toBoot &&
-			!overlaps(to.m.Downtime(), m.at, end) && !overlaps(h.Cut(from.ip, to.ip), m.at, end) && !overlaps(h.Cut(to.ip, from.ip), m.at, end)
+		clean := h.Rate("link.reset") == 0 && h.Rate("link.heal-reset") == 0 && fastLinks && to.boot == m.toBoot &&
+			!overlaps(to.m.Timeline().Of(dsttest.Down).Intervals(), m.at, end) && !overlaps(h.Timeline().For(from.ip+">"+to.ip).Of(dsttest.Cut).Intervals(), m.at, end) && !overlaps(h.Timeline().For(to.ip+">"+from.ip).Of(dsttest.Cut).Intervals(), m.at, end)
 		if dstbugs.Fix("fix-reliable-ack") {
 			// S7's fix: nil means the receiver acked after its delegate
 			// had the message, so it was delivered, whatever the path
@@ -869,10 +868,10 @@ func (c *cluster) longestIsolation() time.Duration {
 	}
 	var l time.Duration
 	for _, a := range c.nodes {
-		l = max(l, length(a.m.Pauses()))
+		l = max(l, length(a.m.Timeline().Of(dsttest.Paused).Intervals()))
 		for _, b := range c.nodes {
 			if a != b {
-				l = max(l, length(c.h.Cut(a.ip, b.ip)))
+				l = max(l, length(c.h.Timeline().For(a.ip+">"+b.ip).Of(dsttest.Cut).Intervals()))
 			}
 		}
 	}
@@ -889,7 +888,7 @@ func (c *cluster) current(a *agent) bool {
 // diedAfter is how long after t a's process died: its machine's first
 // downtime from t on (0 if none: then it isn't dead, or not from a crash).
 func (c *cluster) diedAfter(a *agent, t time.Time) time.Duration {
-	for _, iv := range a.nd.m.Downtime() {
+	for _, iv := range a.nd.m.Timeline().Of(dsttest.Down).Intervals() {
 		if !iv.From.Before(t) {
 			return iv.From.Sub(t)
 		}
@@ -1034,7 +1033,7 @@ func (c *cluster) checkGhosts() {
 			if !ok || st.DeadOrLeft() {
 				continue
 			}
-			bound := grace + c.detectBound() + conf.GossipToTheDeadTime + pausedFor(n.m.Pauses(), gone, now)
+			bound := grace + c.detectBound() + conf.GossipToTheDeadTime + pausedFor(n.m.Timeline().Of(dsttest.Paused).Intervals(), gone, now)
 			if dstbugs.Bug("harness-c19-cycle-zero") {
 				bound = 0 // a hand-break: any ghost outlasts the cycle
 			}

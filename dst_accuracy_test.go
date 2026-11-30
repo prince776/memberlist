@@ -100,7 +100,7 @@ func (c *cluster) onDeclared(a *agent, name string, inc uint32, conf, k int, ela
 		return
 	}
 	if os.Getenv("DST_TRACE_C8") != "" {
-		c.h.Logf("memberlist: C8 trace: %s declared %s dead; %s: %v; %s: %v; slow %v %v; links %+v %+v; ips %s %s", a.nd.name, name, name, nd.m.Waiting(), a.nd.name, a.nd.m.Waiting(), nd.m.Slow(), a.nd.m.Slow(), c.h.Link(a.nd.ip, nd.ip), c.h.Link(nd.ip, a.nd.ip), a.nd.ip, nd.ip)
+		c.h.Logf("memberlist: C8 trace: %s declared %s dead; %s: %v; %s: %v; slow %v %v; links %+v %+v; ips %s %s", a.nd.name, name, name, nd.m.Waiting(), a.nd.name, a.nd.m.Waiting(), nd.m.Faulted("host.slow"), a.nd.m.Faulted("host.slow"), c.h.Link(a.nd.ip, nd.ip), c.h.Link(nd.ip, a.nd.ip), a.nd.ip, nd.ip)
 	}
 	conf0 := c.k.config(nil, "x", "10.0.0.1", 0)
 	c.declared = append(c.declared, declaration{
@@ -133,7 +133,7 @@ type probeModel struct {
 }
 
 func (c *cluster) model(recovery bool) probeModel {
-	h, sw := c.h, c.h.Swarm()
+	h := c.h
 	conf := c.k.config(nil, "x", "10.0.0.1", 0)
 	n := len(c.nodes)
 	pt, pi, rtt := conf.ProbeTimeout, conf.ProbeInterval, c.k.rtt99
@@ -143,7 +143,7 @@ func (c *cluster) model(recovery bool) probeModel {
 	}
 	ms := c.minSuspicion()
 	lam := float64(retransmitLimit(conf.RetransmitMult, n))
-	udpLoss, reset := sw.UDPLossProb, sw.ResetProb
+	udpLoss, reset := c.h.Rate("link.udp-loss"), c.h.Rate("link.reset")
 	if recovery {
 		udpLoss, reset = 0, 0
 	}
@@ -195,14 +195,14 @@ func (c *cluster) model(recovery bool) probeModel {
 		if c.k.tcpOnly {
 			k *= 3 // each packet a handshake and a write
 		}
-		x -= time.Duration(k) * sw.MinLatency
+		x -= time.Duration(k) * c.h.Settings().MinLatency
 		if x <= 0 {
 			return 1
 		}
-		if sw.MeanLatency <= 0 {
+		if c.h.Settings().MeanLatency <= 0 {
 			return 0
 		}
-		y := float64(x) / float64(sw.MeanLatency)
+		y := float64(x) / float64(c.h.Settings().MeanLatency)
 		if y >= 10*float64(k) {
 			return 0
 		}
@@ -214,12 +214,12 @@ func (c *cluster) model(recovery bool) probeModel {
 		return math.Min(1, sum*math.Exp(-y))
 	}
 	stall := func(a *node, budget time.Duration) float64 { // a stall of a outlasts budget
-		if !c.wasSlow(a, recovery) || sw.SlowStall <= 0 {
+		if !c.wasSlow(a, recovery) || c.h.FaultSettings("host.slow").Lasting <= 0 {
 			return 0
 		}
 		budget = max(budget, 0)
-		duty := float64(sw.SlowStall) / float64(sw.SlowStall+sw.SlowStallEvery)
-		return duty * math.Exp(-float64(budget)/float64(sw.SlowStall))
+		duty := float64(c.h.FaultSettings("host.slow").Lasting) / float64(c.h.FaultSettings("host.slow").Lasting+c.h.FaultSettings("host.slow").Every)
+		return duty * math.Exp(-float64(budget)/float64(c.h.FaultSettings("host.slow").Lasting))
 	}
 	ok := func(ps ...float64) float64 { // all succeed
 		r := 1.0
@@ -336,9 +336,9 @@ func (c *cluster) excused(d declaration) string {
 		return "the accused had moved: its process at that address was gone"
 	case d.accusedStarted.After(from):
 		return "the accused's process was young"
-	case overlaps(acc.m.Downtime(), from, d.at), overlaps(sus.m.Downtime(), from, d.at):
+	case overlaps(acc.m.Timeline().Of(dsttest.Down).Intervals(), from, d.at), overlaps(sus.m.Timeline().Of(dsttest.Down).Intervals(), from, d.at):
 		return "a machine was down"
-	case overlaps(acc.m.Pauses(), from, d.at), overlaps(sus.m.Pauses(), from, d.at):
+	case overlaps(acc.m.Timeline().Of(dsttest.Paused).Intervals(), from, d.at), overlaps(sus.m.Timeline().Of(dsttest.Paused).Intervals(), from, d.at):
 		return "a machine was paused"
 	case c.cutAny(acc, from, d.at), c.cutAny(sus, from, d.at):
 		// A suspicion can start at a third node cut off from the accused
@@ -403,7 +403,7 @@ func (c *cluster) checkAccuracy(*dst.World) error {
 // start).
 func (c *cluster) logLinks() {
 	h := c.h
-	if h.Swarm().SlowLinkShare+h.Swarm().LossyLinkShare+h.Swarm().UDPBlockShare > 0 {
+	if h.Rate("link.slow")+h.Rate("link.lossy")+h.Rate("link.udp-block") > 0 {
 		var b strings.Builder
 		for _, x := range c.nodes {
 			for _, y := range c.nodes {
@@ -419,7 +419,7 @@ func (c *cluster) logLinks() {
 // cutAny reports whether any link to or from n was cut in [from, to].
 func (c *cluster) cutAny(n *node, from, to time.Time) bool {
 	for _, o := range c.nodes {
-		if o != n && (overlaps(c.h.Cut(n.ip, o.ip), from, to) || overlaps(c.h.Cut(o.ip, n.ip), from, to)) {
+		if o != n && (overlaps(c.h.Timeline().For(n.ip+">"+o.ip).Of(dsttest.Cut).Intervals(), from, to) || overlaps(c.h.Timeline().For(o.ip+">"+n.ip).Of(dsttest.Cut).Intervals(), from, to)) {
 			return true
 		}
 	}
@@ -457,14 +457,14 @@ func (c *cluster) addrsOf(n *node) []string {
 // wasSlow reports whether a node's machine is slow, or (over the run, not
 // in recovery) any machine it ran on was.
 func (c *cluster) wasSlow(n *node, recovery bool) bool {
-	if n.m.Slow() {
+	if n.m.Faulted("host.slow") {
 		return true
 	}
 	if recovery || dstbugs.Bug("harness-c8-current-links") {
 		return false
 	}
 	for m := range c.tenant {
-		if slices.Contains(c.wasAt[n.name], m.Name()) && m.Slow() {
+		if slices.Contains(c.wasAt[n.name], m.Name()) && m.Faulted("host.slow") {
 			return true
 		}
 	}

@@ -51,7 +51,7 @@ const (
 // allows them, see checkCompleteness).
 var combinedFaults = func() fault.Mix {
 	f := dsttest.AllFaults
-	f = f.Enable("process.kill", "points.latency")
+	f = f.Off("host.power-loss").Enable("host.crash", "points.latency")
 	f = f.Enable("host.lose")
 	f = f.Enable("host.mass-restart")
 	return f

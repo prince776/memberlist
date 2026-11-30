@@ -31,10 +31,10 @@ func TestDSTChecksCatchBugs(t *testing.T) {
 	massFaults := fault.Enable("process.kill", "host.mass-restart", "points.latency").Set("host.mass-restart", fault.Level(1, 1))
 	moving := quick
 	moving.moving = true
-	movingFaults := fault.Enable("host.power-loss", "process.kill", "link.cut", "points.latency").Enable(faults.Network...)
+	movingFaults := fault.Enable("host.crash", "link.cut", "points.latency").Enable(faults.Network...)
 	keys := quick
 	keys.keys = true
-	everything := fault.Enable("host.power-loss", "process.kill", "link.cut", "host.pause", "points.latency").Enable(faults.Network...).Enable(faults.Gray...)
+	everything := fault.Enable("host.crash", "link.cut", "host.pause", "points.latency").Enable(faults.Network...).Enable(faults.Gray...)
 	type row struct {
 		bug    string
 		checks []string
@@ -66,7 +66,7 @@ func TestDSTChecksCatchBugs(t *testing.T) {
 		// at all (push-pull carries a dead, which it ignores for a node it
 		// doesn't know): C5 without C18's diagnosis.
 		{"merge-ignores-dead-self", append(n(C18, C5), finalC18), massFaults, mass, 100},
-		{"meta-truncated", n(C5), fault.Enable("host.power-loss", "process.kill", "points.latency"), quick, 0},
+		{"meta-truncated", n(C5), fault.Enable("host.crash", "points.latency"), quick, 0},
 		// A reclaim over a higher incarnation can also move an entry back.
 		{"reclaim-ignores-state", n(C23, C1), movingFaults, moving, 0},
 		{"suspicion-early", n(C7), everything, quick, 0},
@@ -84,7 +84,7 @@ func TestDSTChecksCatchBugs(t *testing.T) {
 		{"join-counts-failures", n(C16), everything, foreign, 0},
 		{"merge-ignores-refusal", n(C5), everything, foreign, 0},
 		{"alive-delegate-ignored", n(C26), everything, foreign, 0},
-		{"keyring-keeps-removed", n(C22), fault.Enable("host.power-loss", "process.kill", "link.cut", "points.latency").Enable(faults.Network...), keys, 0},
+		{"keyring-keeps-removed", n(C22), fault.Enable("host.crash", "link.cut", "points.latency").Enable(faults.Network...), keys, 0},
 		// Upstream's behaviour under a check only the fix satisfies.
 		{"upstream-node-state", n(C21), everything, quick, 0},
 		{"upstream-merge-refusal", n(C16), everything, foreign, 0},
@@ -148,7 +148,7 @@ func TestDSTPlantReplay(t *testing.T) {
 	}
 	t.Setenv("DSTFIX", strings.Join(combinedFixes, ","))
 	t.Setenv("DSTBUG", p)
-	f := fault.Enable("host.power-loss", "process.kill", "link.cut", "host.pause", "points.latency").Enable(faults.Network...).Enable(faults.Gray...)
+	f := fault.Enable("host.crash", "link.cut", "host.pause", "points.latency").Enable(faults.Network...).Enable(faults.Gray...)
 	if os.Getenv("DST_PLANT_FAULTS") == "loss" {
 		f = fault.Enable("host.lose")
 	}

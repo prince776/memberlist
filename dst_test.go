@@ -67,17 +67,17 @@ var faultClasses = []struct {
 	moving   bool
 }{
 	{"Smoke", fault.Mix{}, false, false, false, false},
-	{"Crashes", fault.Enable("host.power-loss", "process.kill", "points.latency"), false, false, false, false},
+	{"Crashes", fault.Enable("host.crash", "points.latency"), false, false, false, false},
 	{"Partitions", fault.Enable("link.cut"), false, false, false, false},
 	{"Network", fault.Enable(faults.Network...), false, false, false, false},
 	{"Pauses", fault.Enable("host.pause"), false, false, false, false},
 	{"Gray", fault.Enable(faults.Gray...), false, false, false, false},
 	{"Loss", fault.Enable("host.lose"), false, false, false, false},
-	{"AgentOff", fault.Enable("host.power-loss", "process.kill", "link.cut", "host.pause", "points.latency"), true, false, false, false},
-	{"Everything", fault.Enable("host.power-loss", "process.kill", "link.cut", "host.pause", "points.latency").Enable(faults.Network...).Enable(faults.Gray...), false, false, false, false},
-	{"Foreign", fault.Enable("host.power-loss", "process.kill", "link.cut", "host.pause", "points.latency").Enable(faults.Network...).Enable(faults.Gray...), false, true, false, false},
+	{"AgentOff", fault.Enable("host.crash", "link.cut", "host.pause", "points.latency"), true, false, false, false},
+	{"Everything", fault.Enable("host.crash", "link.cut", "host.pause", "points.latency").Enable(faults.Network...).Enable(faults.Gray...), false, false, false, false},
+	{"Foreign", fault.Enable("host.crash", "link.cut", "host.pause", "points.latency").Enable(faults.Network...).Enable(faults.Gray...), false, true, false, false},
 	{"MassRestart", fault.Enable("process.kill", "host.mass-restart", "points.latency").Set("host.mass-restart", fault.Level(1, 1)), false, false, true, false},
-	{"Moving", fault.Enable("host.power-loss", "process.kill", "link.cut", "points.latency").Enable(faults.Network...), false, false, false, true},
+	{"Moving", fault.Enable("host.crash", "link.cut", "points.latency").Enable(faults.Network...), false, false, false, true},
 }
 
 // TestDSTRelaxationReport (DST_RELAX=Class,Class): for each class, at the
@@ -137,7 +137,7 @@ func TestDSTEnvelopeReport(t *testing.T) {
 	}{
 		{"Network", fault.Enable(faults.Network...)},
 		{"Gray", fault.Enable(faults.Gray...)},
-		{"Everything", fault.Enable("host.power-loss", "process.kill", "link.cut", "host.pause", "points.latency").Enable(faults.Network...).Enable(faults.Gray...)},
+		{"Everything", fault.Enable("host.crash", "link.cut", "host.pause", "points.latency").Enable(faults.Network...).Enable(faults.Gray...)},
 	}
 	for _, cl := range classes {
 		o := quickOpts(cl.f)
@@ -186,7 +186,7 @@ func TestDSTSmoke(t *testing.T) { sweep(t, quickOpts(fault.Mix{}), quick) }
 
 // TestDSTCrashes: crashes and kills, each process restarting empty.
 func TestDSTCrashes(t *testing.T) {
-	sweep(t, quickOpts(fault.Enable("host.power-loss", "process.kill", "points.latency")), quick)
+	sweep(t, quickOpts(fault.Enable("host.crash", "points.latency")), quick)
 }
 
 // TestDSTPartitions: partitions, symmetric and one way.
@@ -210,12 +210,12 @@ func TestDSTLoss(t *testing.T) { sweep(t, quickOpts(fault.Enable("host.lose")), 
 func TestDSTAgentOff(t *testing.T) {
 	spec := quick
 	spec.agentOff = true
-	sweep(t, quickOpts(fault.Enable("host.power-loss", "process.kill", "link.cut", "host.pause", "points.latency")), spec)
+	sweep(t, quickOpts(fault.Enable("host.crash", "link.cut", "host.pause", "points.latency")), spec)
 }
 
 // TestDSTEverything: every class memberlist's contract covers.
 func TestDSTEverything(t *testing.T) {
-	sweep(t, quickOpts(fault.Enable("host.power-loss", "process.kill", "link.cut", "host.pause", "points.latency").Enable(faults.Network...).Enable(faults.Gray...)), quick)
+	sweep(t, quickOpts(fault.Enable("host.crash", "link.cut", "host.pause", "points.latency").Enable(faults.Network...).Enable(faults.Gray...)), quick)
 }
 
 // TestDSTForeign (A1, #132): one or two nodes of another datacenter
@@ -224,7 +224,7 @@ func TestDSTEverything(t *testing.T) {
 func TestDSTForeign(t *testing.T) {
 	spec := quick
 	spec.foreign = true
-	sweep(t, quickOpts(fault.Enable("host.power-loss", "process.kill", "link.cut", "host.pause", "points.latency").Enable(faults.Network...).Enable(faults.Gray...)), spec)
+	sweep(t, quickOpts(fault.Enable("host.crash", "link.cut", "host.pause", "points.latency").Enable(faults.Network...).Enable(faults.Gray...)), spec)
 }
 
 // TestDSTMassRestart (A3, #311): most machines killed at once, now and
@@ -242,7 +242,7 @@ func TestDSTMassRestart(t *testing.T) {
 func TestDSTMoving(t *testing.T) {
 	spec := quick
 	spec.moving = true
-	sweep(t, quickOpts(fault.Enable("host.power-loss", "process.kill", "link.cut", "points.latency").Enable(faults.Network...)), spec)
+	sweep(t, quickOpts(fault.Enable("host.crash", "link.cut", "points.latency").Enable(faults.Network...)), spec)
 }
 
 // TestDSTLarge (A9, R1, R4): 16 to 32 nodes under mass restarts, kills,
@@ -358,7 +358,7 @@ func TestDSTJoinFlood(t *testing.T) {
 func TestDSTTCPTransport(t *testing.T) {
 	spec := quick
 	spec.tcpOnly = true
-	sweep(t, quickOpts(fault.Enable("host.power-loss", "process.kill", "link.cut", "host.pause", "points.latency").Enable(faults.Network...)), spec)
+	sweep(t, quickOpts(fault.Enable("host.crash", "link.cut", "host.pause", "points.latency").Enable(faults.Network...)), spec)
 }
 
 // TestDSTKeys (A8): a key rollout in every seed (rotate where encryption
@@ -367,7 +367,7 @@ func TestDSTTCPTransport(t *testing.T) {
 func TestDSTKeys(t *testing.T) {
 	spec := quick
 	spec.keys = true
-	sweep(t, quickOpts(fault.Enable("host.power-loss", "process.kill", "link.cut", "points.latency").Enable(faults.Network...)), spec)
+	sweep(t, quickOpts(fault.Enable("host.crash", "link.cut", "points.latency").Enable(faults.Network...)), spec)
 }
 
 // Verifies: N2's other form (round 3, join flood): an observer holding a
